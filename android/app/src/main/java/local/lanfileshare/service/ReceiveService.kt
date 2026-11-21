@@ -186,11 +186,11 @@ class ReceiveService : Service() {
                 text = "接收服务尚未在线，等待网络恢复"
             }
             active != null -> {
-                title = "后台接收已开启"
+                title = "正在接收文件"
                 text = active.second
             }
             else -> {
-                title = "后台接收已开启"
+                title = "后台接收服务运行中"
                 text = getString(R.string.notification_receive_idle)
             }
         }

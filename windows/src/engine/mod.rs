@@ -84,6 +84,12 @@ impl Inner {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    fn save_transfer_history(&self) {
+        if let Err(error) = self.lock_tasks().save_history(&self.data_dir) {
+            eprintln!("无法保存传输记录：{error:#}");
+        }
+    }
+
     pub fn lock_receipts(&self) -> MutexGuard<'_, BTreeMap<String, Receipt>> {
         self.receipts
             .lock()
@@ -149,6 +155,10 @@ impl Engine {
             }
         }
         let receipts = transfer::load_receipts(&data)?;
+        let tasks = TaskTable::load(&data).unwrap_or_else(|error| {
+            eprintln!("无法加载传输记录：{error:#}");
+            TaskTable::default()
+        });
         let listener = TcpListener::bind(("0.0.0.0", config.tcp_port))
             .with_context(|| format!("无法监听 TCP 端口 {}", config.tcp_port))?;
         let tcp_port = listener.local_addr().context("无法读取监听地址")?.port();
@@ -167,7 +177,7 @@ impl Engine {
                 receive_dir,
             }),
             invites: Mutex::new(Vec::new()),
-            tasks: Mutex::new(TaskTable::default()),
+            tasks: Mutex::new(tasks),
             receipts: Mutex::new(receipts),
             connections: AtomicUsize::new(0),
             syncing: Mutex::new(BTreeSet::new()),
@@ -285,7 +295,11 @@ impl Engine {
             "unshare" => self.unshare(&arg_str(&args, "id")?),
             "download" => self.download(&args),
             "cancel" => {
-                self.inner.lock_tasks().cancel(&arg_str(&args, "id")?);
+                let mut tasks = self.inner.lock_tasks();
+                tasks.cancel(&arg_str(&args, "id")?);
+                if let Err(error) = tasks.save_history(&self.inner.data_dir) {
+                    eprintln!("无法保存传输记录：{error:#}");
+                }
                 Ok(json!({"ok": true}))
             }
             other => bail!("未知命令 {other}"),

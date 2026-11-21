@@ -99,7 +99,7 @@ internal class TestStorage(
     override fun takeReadPermission(uri: String) = Unit
 
     override fun checkReceiveDir(uri: String) = synchronized(lock) {
-        requireArg(treeId(uri)?.let { trees.containsKey(it) } == true, ErrorCode.DIRECTORY_PERMISSION)
+        requireArg(uri.isEmpty() || treeId(uri)?.let { trees.containsKey(it) } == true, ErrorCode.DIRECTORY_PERMISSION)
     }
 
     override fun takeDirPermission(uri: String) = Unit

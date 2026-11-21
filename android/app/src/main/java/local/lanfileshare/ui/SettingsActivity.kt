@@ -1,6 +1,7 @@
 package local.lanfileshare.ui
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -30,8 +31,10 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
     private lateinit var nameMeta: TextView
     private lateinit var directoryView: TextView
     private lateinit var directoryMeta: TextView
+    private lateinit var defaultDirectoryButton: PillButton
     private lateinit var backgroundSwitch: Switch
     private lateinit var backgroundStatus: TextView
+    private lateinit var lockScreenTest: PillButton
     private lateinit var updateButton: PillButton
     private lateinit var updateStatus: TextView
     private lateinit var currentVersion: String
@@ -95,13 +98,22 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         directoryRow.addView(changeDirectory)
         handleClick(directoryRow) { pickDirectory() }
         content.addView(directoryRow)
+        defaultDirectoryButton = PillButton(this, "使用默认目录", PillButton.Style.QUIET).apply {
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(48),
+            )
+            handleClick(this) { setReceiveDirectory("") }
+        }
+        content.addView(defaultDirectoryButton)
 
         content.addView(divider())
         content.addView(sectionLabel("后台接收"))
         val backgroundRow = settingRow(Icon.DOWNLOAD)
         val backgroundText = textColumn(
             text("后台接收", 17f, color(R.color.ink), medium = true),
-            text("锁屏或切到后台时仍保持同网接收", 13f, color(R.color.ink_muted)).apply {
+            text("需要锁屏或切换应用后收件时开启", 13f, color(R.color.ink_muted)).apply {
                 setPadding(0, dp(4), 0, 0)
             },
         )
@@ -121,11 +133,14 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
             setPadding(0, dp(2), 0, dp(10))
         }
         content.addView(backgroundStatus)
-        content.addView(text(
-            "由系统前台服务维持。锁屏接收仍受 Wi-Fi 休眠、深度省电、电池优化和系统停止影响；服务停止后不会维持假在线。",
-            13f,
-            color(R.color.ink_disabled),
-        ).apply { setPadding(0, 0, 0, dp(14)) })
+        lockScreenTest = PillButton(this, "测试锁屏接收", PillButton.Style.OUTLINE).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48),
+            ).apply { bottomMargin = dp(14) }
+            handleClick(this) { showLockScreenTest() }
+        }
+        content.addView(lockScreenTest)
 
         content.addView(divider())
         content.addView(sectionLabel("软件更新"))
@@ -211,7 +226,8 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         val directory = snapshot.text("directory")
         directoryView.text = friendlyDirectory(directory)
         directoryView.contentDescription = directoryView.text
-        directoryMeta.text = if (directory.isBlank()) "保存后可在传输记录中打开" else "直发和组内下载均保存到此目录"
+        directoryMeta.text = if (directory.isBlank()) "无需目录授权，可在传输记录中打开文件" else "直发和组内下载均保存到此目录"
+        defaultDirectoryButton.visibility = if (directory.isBlank()) View.GONE else View.VISIBLE
         renderBackgroundStatus(snapshot)
         renderDevices(snapshot.objects("peers"))
     }
@@ -220,12 +236,12 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         val enabled = BackgroundReceive.enabled(this)
         val receiving = snapshot.flag("receiving")
         val error = snapshot.text("error")
+        lockScreenTest.visibility = if (enabled) View.VISIBLE else View.GONE
         backgroundStatus.text = when {
-            error.isNotEmpty() -> "· 接收服务异常：${readableError(error)}"
-            enabled && receiving && ReceiveService.running -> "· 后台接收已开启"
-            enabled -> "· 后台接收服务未就绪"
-            receiving -> "· 接收服务在线（仅前台）"
-            else -> "· 当前仅前台可接收"
+            error.isNotEmpty() -> "接收服务异常：${readableError(error)}"
+            enabled && receiving && ReceiveService.running -> "后台接收服务运行中。锁屏能否收到，请用下方步骤测试。"
+            enabled -> "后台接收服务尚未就绪，请稍后再试。"
+            else -> "打开应用即可接收文件。"
         }
         backgroundStatus.setTextColor(color(
             when {
@@ -235,6 +251,46 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
                 else -> R.color.ink_muted
             },
         ))
+    }
+
+    private fun showLockScreenTest() {
+        val xiaomi = listOf(Build.MANUFACTURER, Build.BRAND).any { brand ->
+            brand.equals("Xiaomi", ignoreCase = true) ||
+                brand.equals("Redmi", ignoreCase = true) ||
+                brand.equals("POCO", ignoreCase = true)
+        }
+        val batteryHelp = if (xiaomi) {
+            "如果锁屏后收不到，可在应用设置里找「省电策略」，将 Lan File Share 设为「无限制」后再试。"
+        } else {
+            "如果锁屏后收不到，可在应用设置里查看电池或后台运行限制。选项名称随手机而异。"
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("测试锁屏接收")
+            .setMessage(
+                "1. 锁屏，等约 1 分钟。\n" +
+                    "2. 保持手机锁屏，用同网的已配对设备发一个小文件。\n" +
+                    "3. 发送端显示「对方已保存」，就表示手机在锁屏时收到了。\n\n" +
+                    "$batteryHelp\n\n也可以打开应用，再让对方发送。",
+            )
+            .setPositiveButton("打开应用设置") { _, _ -> openAppSettings() }
+            .setNegativeButton("知道了", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(color(R.color.ink))
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(color(R.color.ink_muted))
+        }
+        dialog.show()
+    }
+
+    private fun openAppSettings() {
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            toast("请在系统设置中打开 Lan File Share 的应用信息")
+        }
     }
 
     private fun renderDevices(peers: List<JSONObject>) {
@@ -470,7 +526,11 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ_TREE || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        state.command("directory", JSONObject().put("path", uri.toString())) { error, _ ->
+        setReceiveDirectory(uri.toString())
+    }
+
+    private fun setReceiveDirectory(path: String) {
+        state.command("directory", JSONObject().put("path", path)) { error, _ ->
             if (error != null) toast(error) else toast("接收目录已更新")
         }
     }

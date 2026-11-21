@@ -13,13 +13,16 @@ import android.widget.TextView
 import local.lanfileshare.R
 import org.json.JSONObject
 
-class AddDeviceActivity : BaseActivity() {
+class AddDeviceActivity : BaseActivity(), AppState.Listener {
 
     companion object {
+        const val EXTRA_CREATE_AND_INVITE = "local.lanfileshare.extra.create_and_invite"
         private const val REQ_SCAN = 2201
     }
 
     private lateinit var state: AppState
+    private val firstPairing: Boolean
+        get() = intent.getBooleanExtra(EXTRA_CREATE_AND_INVITE, false)
     private lateinit var contentHost: FrameLayout
     private lateinit var inviteTab: TextView
     private lateinit var joinTab: TextView
@@ -36,9 +39,10 @@ class AddDeviceActivity : BaseActivity() {
         state = AppState.get(this)
 
         val root = canvasRoot()
-        root.addView(toolbar("添加设备") { finish() })
+        root.addView(toolbar(if (firstPairing) "配对二维码" else "添加设备") { finish() })
 
         val tabs = LinearLayout(this).apply {
+            visibility = if (firstPairing) View.GONE else View.VISIBLE
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = rounded(color(R.color.subtle), 24f)
@@ -75,6 +79,23 @@ class AddDeviceActivity : BaseActivity() {
         showInviteTab()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (firstPairing) state.addListener(this)
+    }
+
+    override fun onStop() {
+        if (firstPairing) state.removeListener(this)
+        super.onStop()
+    }
+
+    override fun onSnapshot(snapshot: JSONObject) {
+        if (!isFinishing && snapshot.objects("peers").isNotEmpty()) {
+            toast("配对成功")
+            finish()
+        }
+    }
+
     private fun tabLabel(value: String): TextView = text(value, 15f, color(R.color.ink_muted), medium = true).apply {
         gravity = Gravity.CENTER
         isClickable = true
@@ -107,7 +128,11 @@ class AddDeviceActivity : BaseActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
-        loadInvite()
+        if (firstPairing && !state.snapshot.flag("group")) {
+            createGroup()
+        } else {
+            loadInvite()
+        }
     }
 
     private fun showJoinTab() {
@@ -167,23 +192,24 @@ class AddDeviceActivity : BaseActivity() {
         requestInvite()
     }
 
-    private fun renderGroupRequired(column: LinearLayout) {
+    private fun renderGroupRequired(column: LinearLayout, error: String? = null) {
         column.removeAllViews()
-        column.addView(text("先创建设备组", 22f, color(R.color.ink), bold = true).apply {
+        column.addView(text(if (firstPairing) "无法生成配对二维码" else "先创建设备组", 22f, color(R.color.ink), bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(20), 0, 0)
         })
-        column.addView(text("邀请会加入当前设备组；尚未组队时需要先创建。", 14f, color(R.color.ink_muted)).apply {
+        column.addView(text(error ?: "邀请会加入当前设备组；尚未组队时需要先创建。", 14f, color(R.color.ink_muted)).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, 0)
         })
-        column.addView(PillButton(this, "创建新组", PillButton.Style.PRIMARY).apply {
+        column.addView(PillButton(this, if (firstPairing) "重试" else "创建新组", PillButton.Style.PRIMARY).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(52),
             ).apply { topMargin = dp(24) }
             handleClick(this) { createGroup() }
         })
+        if (firstPairing) return
         column.addView(PillButton(this, "加入现有设备组", PillButton.Style.OUTLINE).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -317,15 +343,16 @@ class AddDeviceActivity : BaseActivity() {
     private fun createGroup() {
         if (busy) return
         busy = true
+        inviteError = null
+        inviteColumn()?.let { renderInvite(it) }
         state.command("create") { error, _ ->
+            if (isFinishing || isDestroyed) return@command
             busy = false
             if (error != null) {
-                toast(error)
+                inviteColumn()?.let { renderGroupRequired(it, error) }
                 return@command
             }
-            toast("已创建设备组")
-            inviteCode = null
-            loadInvite()
+            requestInvite()
         }
     }
 

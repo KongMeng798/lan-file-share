@@ -1,6 +1,7 @@
 package local.lanfileshare.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -241,7 +242,7 @@ fun readableError(raw: String?): String {
         "changed" -> "源文件已变化，请重新选择"
         "no_space" -> "接收目录空间不足"
         "io" -> "文件读写失败"
-        "directory_permission" -> "接收目录授权不可用，请在设置中重新选择目录"
+        "directory_permission" -> "接收目录授权不可用，请在设置中重选或使用默认目录"
         "directory_write" -> "接收目录无法写入，请在设置中更换目录"
         "directory_publish" -> "此目录无法完成保存，请在设置中更换目录"
         "bad_request" -> "请求无效"
@@ -383,39 +384,51 @@ fun mimeForName(name: String): String {
         "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         "mp4" -> "video/mp4"
         "mp3" -> "audio/mpeg"
-        else -> "*/*"
+        else -> "application/octet-stream"
     }
 }
 
 fun openSavedItem(activity: Activity, path: String, name: String) {
-    if (path.isBlank()) {
-        activity.toast("文件尚未保存完成")
+    val stored = Uri.parse(path)
+    val uri = if (stored.scheme == "content") {
+        stored
+    } else {
+        val file = if (stored.scheme == "file") stored.path?.let(::File) else File(path)
+        file?.let { local.lanfileshare.service.SavedFileProvider.uriFor(activity, it) }
+    }
+    if (uri == null) {
+        activity.toast("无法访问此文件")
         return
     }
-    val uri: Uri = when {
-        path.startsWith("content://") -> Uri.parse(path)
-        path.startsWith("file://") -> Uri.parse(path)
-        else -> SavedFileProviderBridge.uriFor(activity, File(path))
-            ?: run {
-                activity.toast("无法打开此文件")
-                return
+    val appState = AppState.get(activity)
+    appState.runTask {
+        val access = runCatching {
+            activity.contentResolver.openFileDescriptor(uri, "r")?.use { }
+                ?: throw java.io.FileNotFoundException(name)
+            activity.contentResolver.getType(uri)?.takeUnless {
+                it == "*/*" || it == "application/octet-stream"
+            } ?: mimeForName(name)
+        }
+        appState.runOnMain {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnMain
+            val mime = access.getOrElse {
+                activity.toast(if (it is SecurityException) "文件夹授权已失效，请重新授权" else "文件已移动、删除或无法读取")
+                return@runOnMain
             }
+            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).apply {
+                clipData = ClipData.newRawUri(name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                if (intent.resolveActivity(activity.packageManager) == null) throw ActivityNotFoundException()
+                activity.startActivity(Intent.createChooser(intent, "选择打开应用"))
+            } catch (_: ActivityNotFoundException) {
+                activity.toast("没有支持此文件格式的应用")
+            } catch (_: SecurityException) {
+                activity.toast("无法将文件交给其他应用打开")
+            }
+        }
     }
-    val mime = activity.contentResolver.getType(uri) ?: mimeForName(name)
-    val intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, mime)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    try {
-        activity.startActivity(intent)
-    } catch (_: Exception) {
-        activity.toast("没有可打开此文件的应用")
-    }
-}
-
-/** Small indirection so the UI package does not need the service package to compile first. */
-object SavedFileProviderBridge {
-    fun uriFor(context: Context, file: File): Uri? =
-        local.lanfileshare.service.SavedFileProvider.uriFor(context, file)
 }
 
 fun tintSwitch(view: Switch) {

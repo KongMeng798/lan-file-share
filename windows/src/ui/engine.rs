@@ -20,13 +20,23 @@ pub enum CommandTag {
     Create,
     Invite,
     Join,
-    Remove { name: String },
+    Remove {
+        name: String,
+    },
     Rename,
     Directory,
     CheckUpdate,
-    Send { count: usize, peer: String },
-    Share { count: usize },
-    Download { name: String },
+    Send {
+        count: usize,
+        peer_id: String,
+        peer_name: String,
+    },
+    Share {
+        count: usize,
+    },
+    Download {
+        name: String,
+    },
     Cancel,
 }
 

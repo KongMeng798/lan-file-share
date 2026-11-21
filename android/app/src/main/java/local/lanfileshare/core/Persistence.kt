@@ -30,14 +30,14 @@ internal class Settings(
     }
 
     fun setReceiveDir(value: String) {
+        save(directory = value)
         receiveDir = value
-        save()
     }
 
-    fun save() {
+    fun save(directory: String = receiveDir) {
         AtomicFiles.writeJson(file, JSONObject()
             .put("name", name)
-            .put("directory", receiveDir))
+            .put("directory", directory))
     }
 
     companion object {

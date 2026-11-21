@@ -17,11 +17,6 @@ class OnboardingActivity : BaseActivity(), AppState.Listener {
     }
 
     private lateinit var state: AppState
-    private lateinit var createButton: PillButton
-    private lateinit var scanButton: LinearLayout
-    private lateinit var inputButton: PillButton
-    private lateinit var errorView: android.widget.TextView
-    private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,70 +67,37 @@ class OnboardingActivity : BaseActivity(), AppState.Listener {
         hero.addView(heroTile(Icon.PHONE))
         content.addView(hero)
 
-        content.addView(text("创建或加入设备组", 28f, color(R.color.ink), bold = true).apply {
+        content.addView(text("连接另一台设备", 28f, color(R.color.ink), bold = true).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(36), 0, 0)
+            setPadding(0, dp(32), 0, 0)
         })
-        content.addView(text("只与你配对过的设备互传", 16f, color(R.color.ink_muted)).apply {
+        content.addView(text("连上同一个 Wi-Fi，扫描另一台设备显示的配对二维码。", 16f, color(R.color.ink_muted)).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, 0)
         })
-        content.addView(text("同一局域网 · 无需账号", 13f, color(R.color.ink_disabled)).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, 0)
+
+        content.addView(PillButton(this, "扫码配对", PillButton.Style.PRIMARY).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
+                topMargin = dp(28)
+            }
+            handleClick(this) { openScanner() }
         })
-
-        content.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(1, dp(40))
+        content.addView(PillButton(this, "显示配对二维码", PillButton.Style.OUTLINE).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
+                topMargin = dp(10)
+            }
+            handleClick(this) {
+                startActivity(Intent(this@OnboardingActivity, AddDeviceActivity::class.java).apply {
+                    putExtra(AddDeviceActivity.EXTRA_CREATE_AND_INVITE, true)
+                })
+            }
         })
-
-        createButton = PillButton(this, "创建新组", PillButton.Style.PRIMARY).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(52),
-            )
-            handleClick(this) { createGroup() }
-        }
-        content.addView(createButton)
-
-        scanButton = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            minimumHeight = dp(52)
-            background = ripple(rounded(0, 26f, color(R.color.line), 1f))
-            isClickable = true
-            isFocusable = true
-            contentDescription = "扫码加入"
-            setOnClickListener { if (!busy) openScanner() }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(52),
-            ).apply { topMargin = dp(10) }
-        }
-        scanButton.addView(IconView(this).apply {
-            icon = Icon.SCAN
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        content.addView(PillButton(this, "粘贴配对码", PillButton.Style.QUIET).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply {
+                topMargin = dp(8)
+            }
+            handleClick(this) { openJoin() }
         })
-        scanButton.addView(text("扫码加入", 16f, color(R.color.ink), medium = true).apply {
-            setPadding(dp(10), 0, 0, 0)
-        })
-        content.addView(scanButton)
-
-        inputButton = PillButton(this, "输入口令", PillButton.Style.QUIET).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(48),
-            ).apply { topMargin = dp(6) }
-            handleClick(this) { if (!busy) openJoin() }
-        }
-        content.addView(inputButton)
-
-        errorView = text("", 13f, color(R.color.error)).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
-            visibility = View.GONE
-        }
-        content.addView(errorView)
     }
 
     override fun onStart() {
@@ -165,30 +127,6 @@ class OnboardingActivity : BaseActivity(), AppState.Listener {
         })
     }
 
-    private fun createGroup() {
-        if (busy) return
-        busy = true
-        hideError()
-        createButton.text = "正在创建…"
-        createButton.isEnabled = false
-        scanButton.alpha = 0.5f
-        inputButton.isEnabled = false
-        state.command("create") { error, _ ->
-            busy = false
-            createButton.text = "创建新组"
-            createButton.isEnabled = true
-            scanButton.alpha = 1f
-            inputButton.isEnabled = true
-            if (error != null) {
-                showError(error)
-            } else {
-                toast("已创建设备组")
-                setResult(RESULT_OK)
-                finish()
-            }
-        }
-    }
-
     private fun openScanner() {
         startActivityForResult(Intent(this, ScannerActivity::class.java), REQ_SCAN)
     }
@@ -205,14 +143,5 @@ class OnboardingActivity : BaseActivity(), AppState.Listener {
         if (requestCode == REQ_SCAN && resultCode == RESULT_OK) {
             data?.getStringExtra(ScannerActivity.EXTRA_RESULT)?.let { openJoin(it) }
         }
-    }
-
-    private fun showError(message: String) {
-        errorView.text = message
-        errorView.visibility = View.VISIBLE
-    }
-
-    private fun hideError() {
-        errorView.visibility = View.GONE
     }
 }

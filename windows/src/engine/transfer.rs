@@ -35,11 +35,13 @@ use super::util::{
 const BUFFER_SIZE: usize = 64 * 1024;
 const MAX_TASKS: usize = 400;
 const RECEIPTS_FILE: &str = "receipts.json";
+const HISTORY_FILE: &str = "transfer-history.json";
 const RESUME_ATTEMPTS: u32 = 20;
 const RETRY_BASE_MS: u64 = 300;
 const RETRY_MAX_MS: u64 = 3000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Direction {
     Send,
     Receive,
@@ -56,7 +58,8 @@ impl Direction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskState {
     Preparing,
     Waiting,
@@ -90,7 +93,7 @@ impl TaskState {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
     pub key: Option<String>,
@@ -103,9 +106,15 @@ pub struct Task {
     pub size: u64,
     pub error: String,
     pub path: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(skip)]
     pub file_id: Option<String>,
+    #[serde(skip)]
     pub sha256: String,
+    #[serde(skip)]
     pub temp: Option<PathBuf>,
+    #[serde(skip)]
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -122,6 +131,9 @@ impl Task {
             "size": self.size,
             "error": self.error,
             "path": self.path,
+            "createdAt": self.created_at,
+            "canCleanPartial": self.state == TaskState::Failed
+                && self.done > 0 && self.temp.is_some(),
         })
     }
 
@@ -133,9 +145,39 @@ impl Task {
 #[derive(Debug, Default)]
 pub struct TaskTable {
     tasks: Vec<Arc<Mutex<Task>>>,
+    saved_history: Vec<Value>,
 }
 
 impl TaskTable {
+    pub fn load(data_dir: &Path) -> Result<Self> {
+        let mut tasks: Vec<Task> =
+            read_json_file(&data_dir.join(HISTORY_FILE))?.unwrap_or_default();
+        tasks.retain(|task| !task.state.is_active());
+        let first = tasks.len().saturating_sub(MAX_TASKS);
+        Ok(Self {
+            tasks: tasks
+                .drain(first..)
+                .map(|task| Arc::new(Mutex::new(task)))
+                .collect(),
+            ..Self::default()
+        })
+    }
+
+    pub fn save_history(&mut self, data_dir: &Path) -> Result<()> {
+        let mut history = Vec::new();
+        for task in &self.tasks {
+            let task = task.lock().unwrap_or_else(|poison| poison.into_inner());
+            if !task.state.is_active() {
+                history.push(serde_json::to_value(&*task)?);
+            }
+        }
+        if self.saved_history != history {
+            write_json_file(&data_dir.join(HISTORY_FILE), &history)?;
+            self.saved_history = history;
+        }
+        Ok(())
+    }
+
     pub fn add(
         &mut self,
         key: Option<String>,
@@ -170,6 +212,7 @@ impl TaskTable {
             size,
             error: String::new(),
             path: String::new(),
+            created_at: now_ms(),
             file_id: None,
             sha256: String::new(),
             temp: None,
@@ -398,6 +441,7 @@ pub fn start_send(inner: &Arc<Inner>, peer_id: &str, paths: &[String]) -> Result
     std::thread::spawn(move || {
         for ((path, name, _size), task) in files.into_iter().zip(tasks) {
             send_one(&inner, &peer_id, &path, &name, &task);
+            inner.save_transfer_history();
         }
     });
     Ok(())
@@ -716,7 +760,19 @@ pub fn handle_push(
     inner: &Inner,
     peer: &PeerCtx,
     request: &Value,
-    _address: Option<std::net::SocketAddr>,
+    stream: &mut ServerTlsStream,
+) -> WireResult<()> {
+    let result = receive_push(inner, peer, request, stream);
+    if result.is_err() {
+        inner.save_transfer_history();
+    }
+    result
+}
+
+fn receive_push(
+    inner: &Inner,
+    peer: &PeerCtx,
+    request: &Value,
     stream: &mut ServerTlsStream,
 ) -> WireResult<()> {
     if !authorized(inner, &peer.id) {
@@ -744,9 +800,11 @@ pub fn handle_push(
         }
     }
 
-    if let Some(receipt) = inner.lock_receipts().get(&key).cloned() {
+    let receipt = inner.lock_receipts().get(&key).cloned();
+    if let Some(receipt) = receipt {
         if receipt.size == file.size && receipt.sha256 == file.sha256 && receipt_matches(&receipt) {
             mark_receipt_task(inner, &key, &file, &peer.id, &device, &receipt.path);
+            inner.save_transfer_history();
             return write_frame(
                 stream,
                 &json!({"ok": true, "offset": file.size, "complete": true}),
@@ -902,6 +960,7 @@ pub fn handle_push(
         task.path = final_path.to_string_lossy().into_owned();
         task.error.clear();
     }
+    inner.save_transfer_history();
     write_frame(stream, &json!({"ok": true}))
 }
 
@@ -966,7 +1025,10 @@ pub fn start_download(inner: &Arc<Inner>, peer_id: &str, file_id: &str) -> Resul
     };
     let inner = inner.clone();
     let peer_id = peer_id.to_string();
-    std::thread::spawn(move || download_one(&inner, &peer_id, &file, &task));
+    std::thread::spawn(move || {
+        download_one(&inner, &peer_id, &file, &task);
+        inner.save_transfer_history();
+    });
     Ok(())
 }
 
@@ -1497,6 +1559,46 @@ mod tests {
         assert!(!temp.exists());
         assert_eq!(failed.lock().unwrap().state, TaskState::Cancelled);
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn terminal_history_preserves_time_peer_and_saved_path() {
+        let directory = std::env::temp_dir().join(format!(
+            "lfs-history-{}-{}",
+            std::process::id(),
+            random_hex(4).unwrap()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let mut table = TaskTable::default();
+        let saved = table.add(
+            Some("receive-key".into()),
+            "received.txt".into(),
+            "a".repeat(64),
+            "同名设备".into(),
+            Direction::Receive,
+            3,
+        );
+        {
+            let mut task = saved.lock().unwrap();
+            task.state = TaskState::Saved;
+            task.path = directory.join(&task.name).to_string_lossy().into_owned();
+            task.done = task.size;
+        }
+        table.add(
+            None,
+            "pending.txt".into(),
+            "b".repeat(64),
+            "同名设备".into(),
+            Direction::Send,
+            6,
+        );
+        let expected = table.snapshot().remove(1);
+        assert!(expected["createdAt"].as_u64().unwrap() > 0);
+        table.save_history(&directory).unwrap();
+        let loaded = TaskTable::load(&directory).unwrap();
+        assert_eq!(loaded.snapshot(), vec![expected]);
+        assert!(loaded.by_key("receive-key").is_some());
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

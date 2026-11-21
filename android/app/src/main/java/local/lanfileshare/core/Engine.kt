@@ -242,7 +242,9 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         result.put("files", filesArray)
 
         val transfersArray = JSONArray()
-        val tasks = transfers.listTasks().sortedByDescending { it.updatedAt }
+        val tasks = transfers.listTasks().sortedByDescending {
+            if (it.createdAt > 0) it.createdAt else it.updatedAt
+        }
         for (task in tasks) {
             synchronized(task) {
                 val name = task.peerName.takeIf { it.isNotEmpty() }
@@ -259,7 +261,9 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                     .put("done", task.done)
                     .put("size", task.size)
                     .put("error", task.error)
-                    .put("path", task.path))
+                    .put("path", task.path)
+                    .put("updatedAt", task.updatedAt)
+                    .put("createdAt", task.createdAt))
             }
         }
         result.put("transfers", transfersArray)
@@ -406,8 +410,8 @@ class Engine internal constructor(private val env: CoreEnvironment) {
 
     private fun commandDirectory(args: JSONObject): JSONObject {
         val path = stringArg(args, "path")
-        requireArg(path.isNotBlank() && path.length <= 2048, ErrorCode.BAD_REQUEST)
-        env.storage.takeDirPermission(path)
+        requireArg(path.isEmpty() || (path.isNotBlank() && path.length <= 2048), ErrorCode.BAD_REQUEST)
+        if (path.isNotEmpty()) env.storage.takeDirPermission(path)
         env.storage.checkReceiveDir(path)
         settings.setReceiveDir(path)
         transfers.retryWaitingDownloads()

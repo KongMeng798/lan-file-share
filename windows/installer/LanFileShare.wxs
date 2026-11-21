@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="Lan File Share" Language="2052" Codepage="936"
-           Version="0.2.0" Manufacturer="Lan File Share"
+           Version="0.3.0" Manufacturer="Lan File Share"
            UpgradeCode="7936F214-387D-5233-9F6E-6DAFEAC9539E">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
     <MajorUpgrade Schedule="afterInstallInitialize"

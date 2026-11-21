@@ -25,8 +25,9 @@ class MainActivity : BaseActivity(), AppState.Listener {
         const val EXTRA_FROM_SYSTEM = "local.lanfileshare.extra.from_system"
         const val EXTRA_TAB = "local.lanfileshare.extra.tab"
 
-        private const val REQ_PICK_SEND = 1001
         private const val REQ_PICK_SHARE = 1002
+        private const val REQ_SEND = 1003
+        private const val STATE_TAB = "selected_tab"
     }
 
     private lateinit var state: AppState
@@ -35,8 +36,6 @@ class MainActivity : BaseActivity(), AppState.Listener {
     private lateinit var pages: Map<Tab, MainPage>
     private var tab: Tab = Tab.DEVICES
     private var onboardingLaunched = false
-    private var pendingPeer: String? = null
-    private var pendingPeerName: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,10 +72,14 @@ class MainActivity : BaseActivity(), AppState.Listener {
         root.addView(navWrap, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         setContentView(root)
 
-        val requested = intent?.getStringExtra(EXTRA_TAB)
-        if (requested == Tab.TRANSFERS.name) tab = Tab.TRANSFERS
-        switchTab(tab)
+        val requested = savedInstanceState?.getString(STATE_TAB) ?: intent?.getStringExtra(EXTRA_TAB)
+        switchTab(Tab.entries.firstOrNull { it.name == requested } ?: Tab.DEVICES)
         if (savedInstanceState == null) handleIncomingIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_TAB, tab.name)
     }
 
     override fun onStart() {
@@ -202,11 +205,13 @@ class MainActivity : BaseActivity(), AppState.Listener {
         startActivity(Intent(this, SettingsActivity::class.java))
     }
 
-    fun pickFilesForDevice(peerId: String, peerName: String) {
-        pendingPeer = peerId
-        pendingPeerName = peerName
-        @Suppress("DEPRECATION")
-        startActivityForResult(openFilePicker(multiple = true), REQ_PICK_SEND)
+    fun openDeviceTransfers(peerId: String, peerName: String?) {
+        startActivity(Intent(this, DeviceTransfersActivity::class.java).apply {
+            putExtra(DeviceTransfersActivity.EXTRA_PEER, peerId)
+            if (!peerName.isNullOrBlank()) {
+                putExtra(DeviceTransfersActivity.EXTRA_PEER_NAME, peerName)
+            }
+        })
     }
 
     fun pickFilesForShare() {
@@ -223,31 +228,22 @@ class MainActivity : BaseActivity(), AppState.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
+        if (requestCode == REQ_SEND) {
+            val peer = data?.getStringExtra(DeviceTransfersActivity.EXTRA_PEER).orEmpty()
+            if (peer.isNotEmpty()) {
+                openDeviceTransfers(peer, data?.getStringExtra(DeviceTransfersActivity.EXTRA_PEER_NAME))
+            } else {
+                switchTab(Tab.TRANSFERS)
+                pages.getValue(Tab.TRANSFERS).scrollToTop()
+            }
+            return
+        }
         val uris = collectUris(data)
         if (uris.isEmpty()) {
             toast("未选择文件")
             return
         }
-        when (requestCode) {
-            REQ_PICK_SEND -> {
-                val peer = pendingPeer
-                val name = pendingPeerName
-                pendingPeer = null
-                pendingPeerName = null
-                state.runTask {
-                    uris.forEach { takePersistableRead(it) }
-                    state.runOnMain {
-                        launchSendActivity(
-                            uris = uris.map { it.toString() },
-                            peer = peer,
-                            peerName = name,
-                            fromSystem = false,
-                        )
-                    }
-                }
-            }
-            REQ_PICK_SHARE -> shareFiles(uris)
-        }
+        if (requestCode == REQ_PICK_SHARE) shareFiles(uris)
     }
 
     private fun shareFiles(uris: List<android.net.Uri>) {
@@ -284,7 +280,7 @@ class MainActivity : BaseActivity(), AppState.Listener {
             if (peerName != null) putExtra(EXTRA_PEER_NAME, peerName)
             putExtra(EXTRA_FROM_SYSTEM, fromSystem)
         }
-        startActivity(intent)
+        startActivityForResult(intent, REQ_SEND)
     }
 
     fun commandNow(cmd: String, args: JSONObject, onDone: (String?) -> Unit) {

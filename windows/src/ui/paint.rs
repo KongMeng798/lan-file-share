@@ -457,11 +457,11 @@ fn paint_onboarding(app: &App, p: &Painter, page: &OnboardingLayout) {
     icons::draw(p, Icon::Phone, page.right_icon, INK, 1.35);
     icons::draw(p, Icon::Transfer, page.arrow, INK_MUTED, 1.3);
 
-    p.text(fonts.hero, page.title, "两台设备，直接互传", INK, TEXT_LEFT);
+    p.text(fonts.hero, page.title, "连接另一台设备", INK, TEXT_LEFT);
     p.text(
         fonts.body,
         page.subtitle,
-        "不用账号，不用云盘。配对一次，组内共享，文件只在你和设备之间传输。",
+        "两台设备连上同一个 Wi-Fi，打开 Lan File Share。",
         INK_MUTED,
         TEXT_ELLIPSIS,
     );
@@ -469,7 +469,7 @@ fn paint_onboarding(app: &App, p: &Painter, page: &OnboardingLayout) {
     let create_label = if app.creating {
         "正在创建…"
     } else {
-        "创建新的设备组"
+        "显示配对二维码"
     };
     draw_button(
         app,
@@ -494,7 +494,7 @@ fn paint_onboarding(app: &App, p: &Painter, page: &OnboardingLayout) {
     p.text(
         fonts.tiny,
         page.footnote,
-        "配对身份与网络发现分开；不上传文件，也没有中心服务器。",
+        "用手机上的「扫码配对」扫电脑显示的二维码。",
         INK_MUTED,
         TEXT_LEFT,
     );
@@ -505,18 +505,25 @@ fn paint_direct(app: &App, p: &Painter, page: &DirectLayout) {
         return;
     };
     let Some(peer) = app.selected_peer_online() else {
-        paint_header(app, p, &page.header, Icon::Generic, "设备", "设备已不可用");
+        paint_header(
+            app,
+            p,
+            &page.transfers.header,
+            Icon::Generic,
+            "设备",
+            "设备已不可用",
+        );
         return;
     };
     let subtitle = if peer.online {
         format!("{} · 在线，可直接发送", platform_label(peer.platform))
     } else {
-        format!("{} · 离线，等待设备上线", platform_label(peer.platform))
+        format!("{} · 离线", platform_label(peer.platform))
     };
     paint_header(
         app,
         p,
-        &page.header,
+        &page.transfers.header,
         icons::device_icon(peer.kind),
         &peer.name,
         &subtitle,
@@ -524,21 +531,9 @@ fn paint_direct(app: &App, p: &Painter, page: &DirectLayout) {
 
     let hovered = app.hover == Some(super::layout::Hit::DropZone)
         || app.hover == Some(super::layout::Hit::SelectFiles);
-    let dashed_color = if hovered && !page.offline {
-        DASH_ACTIVE
-    } else {
-        DASH
-    };
-    p.fill_round_rect(
-        page.drop,
-        16.0,
-        if hovered && !page.offline {
-            HOVER_CARD
-        } else {
-            SURFACE
-        },
-    );
-    p.stroke_round_rect_dashed(page.drop, 16.0, 1.4, dashed_color);
+    let hot = hovered && !page.offline;
+    p.fill_round_rect(page.drop, 12.0, if hot { HOVER_CARD } else { SURFACE });
+    p.stroke_round_rect_dashed(page.drop, 12.0, 1.4, if hot { DASH_ACTIVE } else { DASH });
     icons::draw(
         p,
         if page.offline {
@@ -546,79 +541,37 @@ fn paint_direct(app: &App, p: &Painter, page: &DirectLayout) {
         } else {
             Icon::FolderPlus
         },
-        page.drop_icon,
+        Rect::new(page.drop.x + 18.0, page.drop.center().y - 14.0, 28.0, 28.0),
         if page.offline { INK_MUTED } else { INK },
         1.55,
     );
     p.text(
         fonts.file,
-        page.drop_title,
+        Rect::new(
+            page.drop.x + 58.0,
+            page.drop.y,
+            page.select.x - page.drop.x - 70.0,
+            page.drop.h,
+        ),
         if page.offline {
-            "设备当前离线"
+            "设备上线后可发送文件"
         } else {
             "拖放文件到这里"
         },
-        INK,
-        TEXT_CENTER,
-    );
-    p.text(
-        fonts.small,
-        page.drop_sub,
-        if page.offline {
-            "等待对方上线后再发送"
-        } else {
-            "或点击下方按钮选择文件"
-        },
-        INK_MUTED,
-        TEXT_CENTER,
+        if page.offline { INK_MUTED } else { INK },
+        TEXT_ELLIPSIS,
     );
     draw_button(
         app,
         p,
         page.select,
-        if page.offline {
-            "选择文件"
-        } else {
-            "选择文件"
-        },
+        "选择文件",
         true,
         !page.offline,
         app.hover == Some(super::layout::Hit::SelectFiles),
         app.pressed == Some(super::layout::Hit::SelectFiles),
     );
-
-    if let Some(label) = page.recent_label {
-        p.text(fonts.section, label, "最近发送", INK, TEXT_LEFT);
-    }
-    for slot in &page.recent {
-        let Some(transfer) = app.snap.transfers.iter().find(|t| t.id == slot.id) else {
-            continue;
-        };
-        p.fill_round_rect(slot.rect, 12.0, SURFACE);
-        p.stroke_round_rect(slot.rect, 12.0, 1.0, CARD_BORDER);
-        icons::file_icon(p, FileKind::from_name(&transfer.name), slot.icon);
-        p.text(fonts.file, slot.name, &transfer.name, INK, TEXT_ELLIPSIS);
-        p.text(
-            fonts.small,
-            slot.meta,
-            &format!(
-                "{} · {}",
-                transfer.state_label(),
-                format_size(transfer.size)
-            ),
-            INK_MUTED,
-            TEXT_ELLIPSIS,
-        );
-        let color = transfer_state_color(transfer);
-        let state = Rect::new(slot.state.right() - 96.0, slot.state.y, 96.0, 20.0);
-        p.text(
-            fonts.small_s,
-            state,
-            &transfer.state_label(),
-            color,
-            TEXT_RIGHT,
-        );
-    }
+    paint_transfer_list(app, p, &page.transfers, "与此设备的记录");
 }
 
 fn paint_shared(app: &App, p: &Painter, page: &SharedLayout) {
@@ -766,9 +719,6 @@ fn paint_file_slot(app: &App, p: &Painter, page: &SharedLayout, file: &FileSlot)
 }
 
 fn paint_transfers(app: &App, p: &Painter, page: &TransfersLayout) {
-    let Some(fonts) = &app.fonts else {
-        return;
-    };
     let active = app.snap.active_transfers();
     let subtitle = if app.snap.transfers.is_empty() {
         "发送、接收和下载记录会显示在这里".to_string()
@@ -781,26 +731,23 @@ fn paint_transfers(app: &App, p: &Painter, page: &TransfersLayout) {
         format!("共 {} 条记录 · 暂无进行中的传输", app.snap.transfers.len())
     };
     paint_header(app, p, &page.header, Icon::Transfer, "传输", &subtitle);
+    paint_transfer_list(app, p, page, "文件");
+}
 
+fn paint_transfer_list(app: &App, p: &Painter, page: &TransfersLayout, label: &str) {
+    let Some(fonts) = &app.fonts else {
+        return;
+    };
     let table = page.table;
     let action_x = table.right() - 16.0 - 104.0;
     let state_x = action_x - 12.0 - 220.0;
     p.text(
         fonts.small_s,
         Rect::new(table.x, table.y, 180.0, table.h),
-        "文件",
+        label,
         INK_MUTED,
         TEXT_LEFT,
     );
-    if table.w >= 760.0 {
-        p.text(
-            fonts.small_s,
-            Rect::new(table.x + table.w * 0.44, table.y, table.w * 0.18, table.h),
-            "方向",
-            INK_MUTED,
-            TEXT_LEFT,
-        );
-    }
     p.text(
         fonts.small_s,
         Rect::new(state_x, table.y, 220.0, table.h),
@@ -835,7 +782,7 @@ fn paint_transfers(app: &App, p: &Painter, page: &TransfersLayout) {
             empty,
             Icon::Transfer,
             "暂无传输",
-            "发送或下载文件后，进度会显示在这里",
+            "发送或收到文件后，记录会显示在这里",
         );
     }
 }
@@ -850,10 +797,8 @@ fn paint_transfer_row(app: &App, p: &Painter, page: &TransfersLayout, row: &Tran
     let Some(transfer) = app.snap.transfers.iter().find(|t| t.id == row.id) else {
         return;
     };
-    let hovered_action = match &row.action {
-        Some(_action) => app.hover.as_ref() == Some(&hit_for_row(row, &app.layout)),
-        None => false,
-    };
+    let action_hit = row.action_hit();
+    let hovered_action = action_hit.is_some() && app.hover == action_hit;
     p.fill_round_rect(
         row.rect,
         12.0,
@@ -865,15 +810,22 @@ fn paint_transfer_row(app: &App, p: &Painter, page: &TransfersLayout, row: &Tran
     p.text(
         fonts.small,
         row.meta,
-        &transfer.progress_text(),
+        &format!(
+            "{} · {}",
+            transfer.direction_label(),
+            transfer.progress_text()
+        ),
         INK_MUTED,
         TEXT_ELLIPSIS,
     );
-    if let Some(direction) = row.direction {
+    if let Some(time) = &transfer.started_at {
+        p.text(fonts.small, row.time, time, INK_MUTED, TEXT_ELLIPSIS);
+    }
+    if let (Some(position), Some(folder)) = (row.folder, transfer.saved_folder()) {
         p.text(
             fonts.small,
-            direction,
-            &transfer.direction_label(),
+            position,
+            &folder.to_string_lossy(),
             INK_MUTED,
             TEXT_ELLIPSIS,
         );
@@ -919,29 +871,19 @@ fn paint_transfer_row(app: &App, p: &Painter, page: &TransfersLayout, row: &Tran
             TEXT_RIGHT,
         );
     }
-    if let Some(action) = row.action {
-        let hit = hit_for_row(row, &app.layout);
-        let hovered = app.hover.as_ref() == Some(&hit);
+    if let (Some(action), Some(hit)) = (row.action, action_hit) {
+        let hovered = hovered_action;
         let pressed = app.pressed.as_ref() == Some(&hit);
         let label = match row.kind {
             TransferSlotKind::Active => "取消",
             TransferSlotKind::Waiting => "取消",
-            TransferSlotKind::Saved => "打开位置",
+            TransferSlotKind::Saved => "打开文件夹",
             TransferSlotKind::Failed => "清理断点",
             TransferSlotKind::Cancelled => "",
         };
         if !label.is_empty() {
             draw_button(app, p, action, label, false, true, hovered, pressed);
         }
-    }
-}
-
-fn hit_for_row(row: &TransferSlot, _layout: &super::layout::Layout) -> super::layout::Hit {
-    match row.kind {
-        TransferSlotKind::Active | TransferSlotKind::Waiting | TransferSlotKind::Failed => {
-            super::layout::Hit::CancelTransfer(row.id.clone())
-        }
-        _ => super::layout::Hit::OpenTransfer(row.id.clone()),
     }
 }
 
@@ -1233,7 +1175,7 @@ fn paint_transfer_bar(app: &App, p: &Painter) {
         if matches!(app.view, View::Transfers) {
             "返回"
         } else {
-            "查看全部"
+            "查看传输记录"
         },
         INK,
         TEXT_RIGHT,
@@ -1453,7 +1395,7 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
         Some(invite) if matches!(invite.status, InviteStatus::Loading) => {
             "配对码只在本机生成，不经过服务器"
         }
-        _ => "扫码，或在另一台设备上粘贴配对码",
+        _ => "在手机上点「扫码配对」，或粘贴下方配对码",
     };
     p.text(
         fonts.small,

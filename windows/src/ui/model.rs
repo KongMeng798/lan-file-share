@@ -1,6 +1,8 @@
 //! `snapshot()` / `command()` 的 JSON 形状。界面只做容错读取，不解释网络协议。
 
 use serde_json::{Map, Value};
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Platform {
@@ -79,6 +81,8 @@ pub struct Transfer {
     pub size: u64,
     pub error: String,
     pub path: String,
+    pub started_at: Option<String>,
+    pub can_clean_partial: bool,
 }
 
 impl Transfer {
@@ -97,6 +101,16 @@ impl Transfer {
         self.state == "saved"
     }
 
+    pub fn saved_folder(&self) -> Option<&std::path::Path> {
+        if self.is_saved()
+            && matches!(self.direction.as_str(), "receive" | "download")
+            && !self.path.is_empty()
+        {
+            return std::path::Path::new(&self.path).parent();
+        }
+        None
+    }
+
     pub fn is_waiting(&self) -> bool {
         self.state == "waiting"
     }
@@ -112,7 +126,8 @@ impl Transfer {
             "receiving" => "正在接收".into(),
             "downloading" => "正在下载".into(),
             "waiting" => "等待重连".into(),
-            "saved" => "已保存".into(),
+            "saved" if self.direction == "send" => "对方已保存".into(),
+            "saved" => "已保存到本机".into(),
             "failed" => {
                 if self.error.trim().is_empty() {
                     "失败".into()
@@ -255,6 +270,8 @@ impl Snapshot {
                     size: get_u64(t, "size"),
                     error: get_str(t, "error"),
                     path: get_str(t, "path"),
+                    started_at: local_transfer_time(get_u64(t, "createdAt")),
+                    can_clean_partial: get_bool(t, "canCleanPartial"),
                 });
             }
         }
@@ -284,20 +301,6 @@ impl Snapshot {
 
     pub fn waiting_transfers(&self) -> usize {
         self.transfers.iter().filter(|t| t.is_waiting()).count()
-    }
-
-    /// 进行中的排前，失败/取消居中，已保存靠后；组内保持后端顺序。
-    pub fn ordered_transfers(&self) -> Vec<&Transfer> {
-        let mut active: Vec<&Transfer> = self.transfers.iter().filter(|t| t.is_active()).collect();
-        let mut failed: Vec<&Transfer> = self
-            .transfers
-            .iter()
-            .filter(|t| matches!(t.state.as_str(), "failed" | "cancelled"))
-            .collect();
-        let mut saved: Vec<&Transfer> = self.transfers.iter().filter(|t| t.is_saved()).collect();
-        active.append(&mut failed);
-        active.append(&mut saved);
-        active
     }
 }
 
@@ -341,6 +344,33 @@ fn non_empty(value: String, fallback: &str) -> String {
     } else {
         value
     }
+}
+
+fn local_transfer_time(epoch_ms: u64) -> Option<String> {
+    if epoch_ms == 0 {
+        return None;
+    }
+    // FILETIME uses 100 ns ticks since 1601-01-01 UTC.
+    let ticks = epoch_ms
+        .checked_add(11_644_473_600_000)?
+        .checked_mul(10_000)?;
+    let file_time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        if FileTimeToSystemTime(&file_time, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+    }
+    Some(format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+    ))
 }
 
 pub fn format_size(bytes: u64) -> String {

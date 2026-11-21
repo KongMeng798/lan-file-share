@@ -101,7 +101,8 @@ pub struct TransferSlot {
     pub icon: Rect,
     pub name: Rect,
     pub meta: Rect,
-    pub direction: Option<Rect>,
+    pub time: Rect,
+    pub folder: Option<Rect>,
     pub state: Rect,
     pub progress: Option<Rect>,
     pub percent: Option<Rect>,
@@ -118,15 +119,6 @@ pub enum TransferSlotKind {
     Cancelled,
 }
 
-pub struct RecentSlot {
-    pub id: String,
-    pub rect: Rect,
-    pub icon: Rect,
-    pub name: Rect,
-    pub meta: Rect,
-    pub state: Rect,
-}
-
 pub struct SettingsPeerSlot {
     pub id: String,
     pub rect: Rect,
@@ -137,15 +129,10 @@ pub struct SettingsPeerSlot {
 }
 
 pub struct DirectLayout {
-    pub header: Header,
     pub drop: Rect,
-    pub drop_icon: Rect,
-    pub drop_title: Rect,
-    pub drop_sub: Rect,
     pub select: Rect,
     pub offline: bool,
-    pub recent_label: Option<Rect>,
-    pub recent: Vec<RecentSlot>,
+    pub transfers: TransfersLayout,
 }
 
 pub struct SharedLayout {
@@ -162,6 +149,41 @@ pub struct TransfersLayout {
     pub list: Rect,
     pub rows: Vec<TransferSlot>,
     pub empty: Option<Rect>,
+}
+
+impl TransferSlot {
+    pub fn action_hit(&self) -> Option<Hit> {
+        self.action?;
+        match self.kind {
+            TransferSlotKind::Saved => Some(Hit::OpenTransfer(self.id.clone())),
+            TransferSlotKind::Active | TransferSlotKind::Waiting | TransferSlotKind::Failed => {
+                Some(Hit::CancelTransfer(self.id.clone()))
+            }
+            TransferSlotKind::Cancelled => None,
+        }
+    }
+}
+
+impl TransfersLayout {
+    fn action_at(&self, point: Point) -> Option<Hit> {
+        if !self.list.contains(point) {
+            return None;
+        }
+        self.rows
+            .iter()
+            .find(|row| row.action.is_some_and(|rect| rect.contains(point)))
+            .and_then(TransferSlot::action_hit)
+    }
+
+    fn visible_actions(&self) -> impl Iterator<Item = Hit> + '_ {
+        self.rows
+            .iter()
+            .filter(|row| {
+                row.action
+                    .is_some_and(|rect| self.list.contains(rect.center()))
+            })
+            .filter_map(TransferSlot::action_hit)
+    }
 }
 
 pub struct SettingsLayout {
@@ -399,7 +421,7 @@ impl Layout {
                 } else if page.drop.contains(p) && !page.offline {
                     Some(Hit::DropZone)
                 } else {
-                    None
+                    page.transfers.action_at(p)
                 }
             }
             PageLayout::Shared(page) => {
@@ -420,28 +442,7 @@ impl Layout {
                 }
                 None
             }
-            PageLayout::Transfers(page) => {
-                if page.list.contains(p) {
-                    for row in &page.rows {
-                        if let Some(action) = row.action {
-                            if action.contains(p) {
-                                return match row.kind {
-                                    TransferSlotKind::Active
-                                    | TransferSlotKind::Waiting
-                                    | TransferSlotKind::Failed => {
-                                        Some(Hit::CancelTransfer(row.id.clone()))
-                                    }
-                                    TransferSlotKind::Saved => {
-                                        Some(Hit::OpenTransfer(row.id.clone()))
-                                    }
-                                    _ => None,
-                                };
-                            }
-                        }
-                    }
-                }
-                None
-            }
+            PageLayout::Transfers(page) => page.action_at(p),
             PageLayout::Settings(page) => {
                 if page.header.action.is_some_and(|action| action.contains(p)) {
                     return Some(Hit::CheckUpdate);
@@ -604,6 +605,7 @@ impl Layout {
                 if !page.offline {
                     out.push(Hit::SelectFiles);
                 }
+                out.extend(page.transfers.visible_actions());
             }
             PageLayout::Shared(page) => {
                 if page.header.action.is_some() {
@@ -616,21 +618,7 @@ impl Layout {
                 }
                 out.push(Hit::DropZone);
             }
-            PageLayout::Transfers(page) => {
-                for row in &page.rows {
-                    if row.action.is_some() {
-                        match row.kind {
-                            TransferSlotKind::Active
-                            | TransferSlotKind::Waiting
-                            | TransferSlotKind::Failed => {
-                                out.push(Hit::CancelTransfer(row.id.clone()))
-                            }
-                            TransferSlotKind::Saved => out.push(Hit::OpenTransfer(row.id.clone())),
-                            _ => {}
-                        }
-                    }
-                }
-            }
+            PageLayout::Transfers(page) => out.extend(page.visible_actions()),
             PageLayout::Settings(page) => {
                 if !app.update_checking {
                     out.push(Hit::CheckUpdate);
@@ -665,6 +653,7 @@ impl Layout {
     pub fn transfers(&self) -> Option<&TransfersLayout> {
         match &self.page {
             PageLayout::Transfers(t) => Some(t),
+            PageLayout::Direct(d) => Some(&d.transfers),
             _ => None,
         }
     }
@@ -802,7 +791,7 @@ impl App {
                         self.shared_layout(content)
                     }
                 }
-                View::Transfers => self.transfers_layout(content),
+                View::Transfers => PageLayout::Transfers(self.transfers_layout(content, None)),
                 View::Settings => self.settings_layout(content),
             }
         };
@@ -857,6 +846,7 @@ impl App {
         match page {
             PageLayout::Shared(p) => (self.shared_content_height(p), 0.0, 0.0),
             PageLayout::Transfers(p) => (0.0, self.transfers_content_height(p), 0.0),
+            PageLayout::Direct(p) => (0.0, self.transfers_content_height(&p.transfers), 0.0),
             PageLayout::Settings(p) => (0.0, 0.0, self.settings_content_height(p)),
             _ => (0.0, 0.0, 0.0),
         }
@@ -939,56 +929,14 @@ impl App {
     }
 
     fn direct_layout(&self, content: Rect, peer_id: &str) -> PageLayout {
-        let header = self.header(content, false);
         let x = content.x + CONTENT_PAD;
         let w = (content.w - CONTENT_PAD * 2.0).max(240.0);
-        let bottom = content.bottom() - CONTENT_PAD;
-        let zone_h = (bottom - 112.0 - 190.0).clamp(220.0, 340.0);
-        let drop = Rect::new(x, 112.0, w, zone_h);
-        let center = drop.center();
-        let peer = self.snap.peer(peer_id);
-        let offline = peer.map(|p| !p.online).unwrap_or(true);
-        let select = Rect::new(center.x - 68.0, drop.bottom() - 72.0, 136.0, 44.0);
-
-        let recent_label_y = drop.bottom() + 28.0;
-        let mut recent = Vec::new();
-        let mut y = recent_label_y + 24.0;
-        if peer.is_some() {
-            for transfer in self
-                .snap
-                .transfers
-                .iter()
-                .filter(|t| t.direction == "send" && t.peer == peer_id)
-                .take(4)
-            {
-                if y + 64.0 > bottom + 4.0 {
-                    break;
-                }
-                recent.push(recent_slot(transfer, Rect::new(x, y, w, 64.0)));
-                y += 72.0;
-            }
-        }
-        let recent_label = if recent.is_empty() {
-            None
-        } else {
-            Some(Rect::new(x, recent_label_y, w, 20.0))
-        };
-
+        let drop = Rect::new(x, 104.0, w, 68.0);
         PageLayout::Direct(DirectLayout {
-            header,
             drop,
-            drop_icon: Rect::new(center.x - 28.0, drop.y + drop.h * 0.19, 56.0, 56.0),
-            drop_title: Rect::new(drop.x + 24.0, drop.y + drop.h * 0.46, drop.w - 48.0, 32.0),
-            drop_sub: Rect::new(
-                drop.x + 24.0,
-                drop.y + drop.h * 0.46 + 38.0,
-                drop.w - 48.0,
-                20.0,
-            ),
-            select,
-            offline,
-            recent_label,
-            recent,
+            select: Rect::new(drop.right() - 16.0 - 128.0, drop.y + 14.0, 128.0, 40.0),
+            offline: self.snap.peer(peer_id).is_none_or(|peer| !peer.online),
+            transfers: self.transfers_layout(content, Some(peer_id)),
         })
     }
 
@@ -1065,30 +1013,34 @@ impl App {
         })
     }
 
-    fn transfers_layout(&self, content: Rect) -> PageLayout {
+    fn transfers_layout(&self, content: Rect, peer_id: Option<&str>) -> TransfersLayout {
         let header = self.header(content, false);
         let x = content.x + CONTENT_PAD;
         let w = (content.w - CONTENT_PAD * 2.0).max(240.0);
-        let list_top = 148.0;
+        let list_top = if peer_id.is_some() { 224.0 } else { 148.0 };
         let list_h = (content.bottom() - CONTENT_PAD - list_top).max(120.0);
         let list = Rect::new(x, list_top, w, list_h);
-        let ordered = self.snap.ordered_transfers();
-        let row_h = 84.0;
-        let gap = 10.0;
+        let row_h = TRANSFER_ROW_H;
+        let gap = TRANSFER_ROW_GAP;
         let mut rows = Vec::new();
         let mut y = list.y - self.scroll_transfers;
-        for transfer in &ordered {
+        for transfer in self
+            .snap
+            .transfers
+            .iter()
+            .filter(|transfer| peer_id.is_none_or(|peer_id| transfer.peer == peer_id))
+        {
             rows.push(transfer_slot(transfer, Rect::new(x, y, w, row_h)));
             y += row_h + gap;
         }
         let empty = if rows.is_empty() { Some(list) } else { None };
-        PageLayout::Transfers(TransfersLayout {
+        TransfersLayout {
             header,
-            table: Rect::new(x, 112.0, w, 32.0),
+            table: Rect::new(x, list_top - 36.0, w, 32.0),
             list,
             rows,
             empty,
-        })
+        }
     }
 
     fn settings_layout(&self, content: Rect) -> PageLayout {
@@ -1330,7 +1282,7 @@ impl App {
     }
 
     fn transfers_content_height(&self, page: &TransfersLayout) -> f32 {
-        let total = self.snap.transfers.len() as f32 * 94.0;
+        let total = page.rows.len() as f32 * (TRANSFER_ROW_H + TRANSFER_ROW_GAP) - TRANSFER_ROW_GAP;
         (total - page.list.h).max(0.0)
     }
 
@@ -1339,26 +1291,8 @@ impl App {
     }
 }
 
-fn recent_slot(transfer: &Transfer, rect: Rect) -> RecentSlot {
-    RecentSlot {
-        id: transfer.id.clone(),
-        rect,
-        icon: Rect::new(rect.x + 16.0, rect.y + 16.0, 32.0, 32.0),
-        name: Rect::new(
-            rect.x + 60.0,
-            rect.y + 10.0,
-            (rect.w - 240.0).max(0.0),
-            22.0,
-        ),
-        meta: Rect::new(
-            rect.x + 60.0,
-            rect.y + 34.0,
-            (rect.w - 240.0).max(0.0),
-            18.0,
-        ),
-        state: Rect::new(rect.right() - 156.0, rect.y + 10.0, 136.0, 20.0),
-    }
-}
+const TRANSFER_ROW_H: f32 = 104.0;
+const TRANSFER_ROW_GAP: f32 = 10.0;
 
 fn transfer_slot(transfer: &Transfer, rect: Rect) -> TransferSlot {
     let action_w = 104.0;
@@ -1376,13 +1310,13 @@ fn transfer_slot(transfer: &Transfer, rect: Rect) -> TransferSlot {
         TransferSlotKind::Active
     };
     let action = match kind {
-        TransferSlotKind::Active | TransferSlotKind::Waiting | TransferSlotKind::Saved => {
+        TransferSlotKind::Active | TransferSlotKind::Waiting => {
             Some(Rect::new(action_x, rect.y + 24.0, action_w, 36.0))
         }
-        TransferSlotKind::Failed
-            if transfer.done > 0
-                && matches!(transfer.direction.as_str(), "receive" | "download") =>
-        {
+        TransferSlotKind::Saved if transfer.saved_folder().is_some() => {
+            Some(Rect::new(action_x, rect.y + 24.0, action_w, 36.0))
+        }
+        TransferSlotKind::Failed if transfer.can_clean_partial => {
             Some(Rect::new(action_x, rect.y + 24.0, action_w, 36.0))
         }
         _ => None,
@@ -1390,7 +1324,6 @@ fn transfer_slot(transfer: &Transfer, rect: Rect) -> TransferSlot {
     let show_progress = matches!(kind, TransferSlotKind::Active | TransferSlotKind::Waiting);
     let progress = show_progress.then(|| Rect::new(state_x, rect.y + 56.0, 160.0, 4.0));
     let percent = show_progress.then(|| Rect::new(state_x + 168.0, rect.y + 48.0, 44.0, 18.0));
-    let wide = rect.w >= 760.0;
     TransferSlot {
         id: transfer.id.clone(),
         rect,
@@ -1407,8 +1340,10 @@ fn transfer_slot(transfer: &Transfer, rect: Rect) -> TransferSlot {
             (state_x - rect.x - 72.0 - 12.0).max(0.0),
             20.0,
         ),
-        direction: wide
-            .then(|| Rect::new(rect.x + rect.w * 0.44, rect.y + 31.0, rect.w * 0.18, 22.0)),
+        time: Rect::new(rect.x + 72.0, rect.y + 61.0, action_x - rect.x - 84.0, 18.0),
+        folder: transfer
+            .saved_folder()
+            .map(|_| Rect::new(rect.x + 72.0, rect.y + 79.0, action_x - rect.x - 84.0, 18.0)),
         state: Rect::new(state_x, rect.y + 12.0, 220.0, 22.0),
         progress,
         percent,

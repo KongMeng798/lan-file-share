@@ -249,6 +249,7 @@ class PersistenceTest {
         )
         store.upsert(task)
         store.save()
+        assertEquals(100L, task.createdAt)
         assertEquals(task.id, store.get(task.id)!!.id)
         assertEquals(task.tempKey(), store.get(task.id)!!.tempKey())
 
@@ -256,6 +257,21 @@ class PersistenceTest {
         assertEquals(1, reloaded.all().size)
         assertEquals(3, reloaded.get(task.id)!!.done)
         assertEquals("乙", reloaded.get(task.id)!!.peerName)
+        assertEquals(100L, reloaded.get(task.id)!!.createdAt)
+
+        // Later progress updates must not move the fixed creation time.
+        task.updatedAt = 250
+        store.upsert(task)
+        store.save()
+        val updated = TransferStore(file).also { it.load() }
+        assertEquals(100L, updated.get(task.id)!!.createdAt)
+        assertEquals(250L, updated.get(task.id)!!.updatedAt)
+
+        // Records written before createdAt existed stay distinguishable.
+        val legacy = checkNotNull(TransferTask.fromJson(task.toJson().apply { remove("createdAt") }))
+        assertEquals(0L, legacy.createdAt)
+        assertEquals(250L, legacy.updatedAt)
+
         reloaded.remove(task.id)
         assertNull(reloaded.get(task.id))
         assertNull(TransferTask.fromJson(JSONObject()

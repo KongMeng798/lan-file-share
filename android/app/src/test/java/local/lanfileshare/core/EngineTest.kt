@@ -75,11 +75,13 @@ class EngineTest {
 
             assertEquals(
                 ErrorCode.BAD_REQUEST,
-                fixture.engine.command("directory", JSONObject().put("path", "")).getString("error"),
+                fixture.engine.command("directory", JSONObject().put("path", " ")).getString("error"),
             )
             val tree = fixture.storage.createReceiveTree()
             assertTrue(fixture.engine.command("directory", JSONObject().put("path", tree)).getBoolean("ok"))
             assertEquals(tree, fixture.engine.snapshot().getString("directory"))
+            assertTrue(fixture.engine.command("directory", JSONObject().put("path", "")).getBoolean("ok"))
+            assertEquals("", fixture.engine.snapshot().getString("directory"))
 
             val bytes = "shared content".toByteArray()
             val uri = fixture.storage.newSource("说明.txt", bytes)
@@ -177,6 +179,54 @@ class EngineTest {
             assertNotNull(file.getString("id"))
         } finally {
             fixture.close()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun transferSnapshotExposesFixedCreationAndUpdateTimes() {
+        val root = Files.createTempDirectory("lanfile-engine-time-").toFile()
+        try {
+            val task = TransferTask(
+                id = Crypto.randomHex(16),
+                direction = Direction.SEND,
+                peerId = Crypto.randomHex(32),
+                peerName = "乙",
+                fileId = Crypto.randomHex(16),
+                name = "a.bin",
+                size = 10,
+                done = 0,
+                state = TransferState.SENDING,
+                error = "",
+                path = "",
+                sha256 = "c".repeat(64),
+                sourceUri = "content://doc/1",
+                sourceModified = 0,
+                updatedAt = 222,
+                createdAt = 111,
+            )
+            AtomicFiles.writeJson(
+                File(root, "transfers.json"),
+                JSONObject().put("transfers", JSONArray().put(task.toJson())),
+            )
+            val engine = Engine(CoreEnvironment(
+                filesDir = root,
+                identity = SoftwareIdentity.create(),
+                storage = TestStorage(),
+                platform = "android",
+                tcpPort = 0,
+                discoveryPort = 0,
+                discoveryEnabled = false,
+            ))
+            try {
+                val item = engine.snapshot().getJSONArray("transfers").getJSONObject(0)
+                assertEquals(task.id, item.getString("id"))
+                assertEquals(111L, item.getLong("createdAt"))
+                assertEquals(222L, item.getLong("updatedAt"))
+            } finally {
+                engine.stop()
+            }
+        } finally {
+            root.deleteRecursively()
         }
     }
 

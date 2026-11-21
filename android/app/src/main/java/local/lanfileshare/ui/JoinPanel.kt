@@ -122,10 +122,19 @@ class JoinPanel(
         })
     }
 
+    fun code(): String = input.text.toString()
+
     fun setCode(code: String) {
+        if (busy) return
         input.setText(code.trim())
         input.setSelection(input.text.length)
         hideError()
+    }
+
+    fun submitScannedCode(code: String) {
+        if (busy) return
+        setCode(code)
+        join()
     }
 
     fun focusInput() {

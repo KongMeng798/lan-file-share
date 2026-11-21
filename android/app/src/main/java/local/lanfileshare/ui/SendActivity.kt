@@ -37,12 +37,10 @@ class SendActivity : BaseActivity(), AppState.Listener {
     private var allPersistable = false
     private var targetKey: String = ""
     private var onlinePeers: List<JSONObject> = emptyList()
-    private var offlineNoted = false
-    private var transientSendActive = false
-    private var transientPeer: String = ""
-    private var transientNames: Set<String> = emptySet()
-    private var transientBaseline: Set<String> = emptySet()
-    private var transientExpected: Int = 0
+    private var submittedPeer: String? = null
+    private var submittedPeerName: String? = null
+    private val transientTasks = mutableSetOf<String>()
+    private val transientSendActive get() = transientTasks.isNotEmpty()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,14 +126,24 @@ class SendActivity : BaseActivity(), AppState.Listener {
         applyBottomInset(bottom, extraDp = 6)
         setContentView(root)
 
-        if (initialPeer != null) {
-            selected = initialPeer
-            if (initialPeerName != null) {
-                // Kept for the label before the first snapshot arrives.
-                submitButton.text = "发送给$initialPeerName"
-            }
+        val restoredSelected = savedInstanceState?.getString("selected_target")
+        selected = restoredSelected ?: initialPeer
+        submittedPeer = savedInstanceState?.getString("send_peer")
+        submittedPeerName = savedInstanceState?.getString("send_peer_name")
+        if (selected == GROUP_TARGET) {
+            submitButton.text = "共享到组"
+        } else if (selected != null) {
+            val name = submittedPeerName ?: initialPeerName
+            if (!name.isNullOrBlank()) submitButton.text = "发送给$name"
         }
 
+        transientTasks.addAll(savedInstanceState?.getStringArrayList("send_tasks").orEmpty())
+        if (transientSendActive) {
+            if (submittedPeer.isNullOrBlank()) {
+                submittedPeer = selected?.takeIf { it != GROUP_TARGET }
+            }
+            showTransientSend()
+        }
         prepareFiles()
         renderTargets(state.snapshot, force = true)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -143,6 +151,14 @@ class SendActivity : BaseActivity(), AppState.Listener {
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
             ) { requestBack() }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putStringArrayList("send_tasks", ArrayList(transientTasks))
+        outState.putString("selected_target", selected)
+        outState.putString("send_peer", submittedPeer)
+        outState.putString("send_peer_name", submittedPeerName)
     }
 
     override fun onStart() {
@@ -207,10 +223,8 @@ class SendActivity : BaseActivity(), AppState.Listener {
                 persistChecked = true
                 allPersistable = persisted == uris.size && uris.isNotEmpty()
                 renderFiles()
-                noteView.text = if (!allPersistable) {
-                    "系统分享的文件只能当次直发，无法长期发布为组共享。"
-                } else {
-                    ""
+                if (!transientSendActive) {
+                    noteView.text = if (allPersistable) "" else "系统分享的文件只能当次直发，无法长期发布为组共享。"
                 }
                 renderTargets(state.snapshot, force = true)
             }
@@ -292,15 +306,6 @@ class SendActivity : BaseActivity(), AppState.Listener {
             })
         }
 
-        if (state.loaded && selected != null && selected != GROUP_TARGET &&
-            onlinePeers.none { it.text("id") == selected }
-        ) {
-            if (!offlineNoted) {
-                offlineNoted = true
-                showError("该设备已离线，请选择其他目标")
-            }
-            selected = null
-        }
         updateSubmitButton(snapshot)
     }
 
@@ -365,11 +370,9 @@ class SendActivity : BaseActivity(), AppState.Listener {
             submitButton.text = "共享到组"
             submitButton.isEnabled = snapshot.flag("group")
         } else {
-            val name = onlinePeers.firstOrNull { it.text("id") == target }?.text("name")
-                ?: intent?.getStringExtra(MainActivity.EXTRA_PEER_NAME)
-                ?: "设备"
-            submitButton.text = "发送给$name"
-            submitButton.isEnabled = onlinePeers.any { it.text("id") == target }
+            val online = onlinePeers.any { it.text("id") == target }
+            submitButton.text = if (online) "发送给${peerDisplayName(target)}" else "目标设备离线"
+            submitButton.isEnabled = online
         }
     }
 
@@ -400,56 +403,85 @@ class SendActivity : BaseActivity(), AppState.Listener {
                 }
             }
         } else {
+            submittedPeer = target
+            submittedPeerName = peerDisplayName(target)
             busied = true
             updateSubmitButton(state.snapshot)
-            submitButton.text = "正在发送…"
-            val baseline = state.snapshot.objects("transfers")
-                .map { it.text("id") }
-                .toSet()
+            submitButton.text = "正在提交…"
             val transientGrant = !allPersistable
             val paths = JSONArray().apply { uris.forEach { put(it) } }
             val args = JSONObject()
                 .put("peer", target)
                 .put("paths", paths)
-            state.command("send", args) { error, _ ->
+            state.command("send", args) { error, result ->
                 if (error != null) {
-                    busyOrTransientFailure()
+                    submittedPeer = null
+                    submittedPeerName = null
+                    busied = false
                     showError(error)
                     updateSubmitButton(state.snapshot)
-                } else if (transientGrant) {
-                    transientSendActive = true
-                    transientPeer = target
-                    transientNames = items.map { it.name }.toSet()
-                    transientBaseline = baseline
-                    transientExpected = uris.size
-                    noteView.text = "系统分享未提供长期读取权限。请保持本界面打开或用返回键确认，直到传输完成。"
-                    showError("")
-                    checkTransientSend(state.snapshot)
                 } else {
-                    toast("已开始发送")
-                    finish()
+                    toast("已提交 ${uris.size} 个文件")
+                    if (transientGrant) {
+                        val ids = result.getJSONArray("tasks")
+                        for (index in 0 until ids.length()) transientTasks.add(ids.getString(index))
+                        showTransientSend()
+                        checkTransientSend(state.snapshot)
+                    } else {
+                        finishToDevice()
+                    }
                 }
             }
         }
     }
 
-    private fun busyOrTransientFailure() {
-        busied = false
+    private fun peerDisplayName(peerId: String): String =
+        onlinePeers.firstOrNull { it.text("id") == peerId }?.text("name")
+            ?.takeIf { it.isNotBlank() }
+            ?: intent?.getStringExtra(MainActivity.EXTRA_PEER_NAME)?.takeIf { it.isNotBlank() }
+            ?: "设备"
+
+    private fun showTransientSend() {
+        busied = true
+        submitButton.isEnabled = false
+        submitButton.text = "已提交 · 正在传输"
+        noteView.text = "请停留在这里，传输结束后会自动显示每个文件的结果。"
+        showError("")
     }
 
     private fun checkTransientSend(snapshot: JSONObject) {
         val terminal = setOf("saved", "failed", "cancelled")
-        val tasks = snapshot.objects("transfers").filter {
-            it.text("id") !in transientBaseline &&
-                it.text("direction") == "send" &&
-                it.text("peer") == transientPeer &&
-                it.text("name") in transientNames
+        val transfers = snapshot.objects("transfers")
+        if (submittedPeer.isNullOrBlank()) {
+            val first = transfers.firstOrNull { it.text("id") in transientTasks }
+            if (first != null) {
+                submittedPeer = first.text("peer")
+                submittedPeerName = first.text("device").takeIf { it.isNotBlank() }
+            }
         }
-        if (tasks.size >= transientExpected && tasks.all { it.text("state") in terminal }) {
-            transientSendActive = false
-            toast("发送已结束")
+        for (task in transfers) {
+            if (task.text("state") in terminal) transientTasks.remove(task.text("id"))
+        }
+        if (transientTasks.isEmpty()) finishToDevice()
+    }
+
+    private fun finishToDevice() {
+        val peer = submittedPeer ?: selected?.takeIf { it != GROUP_TARGET }
+        transientTasks.clear()
+        if (peer.isNullOrBlank()) {
+            setResult(RESULT_OK)
             finish()
+            return
         }
+        val result = Intent().apply {
+            putExtra(DeviceTransfersActivity.EXTRA_PEER, peer)
+            putExtra(
+                DeviceTransfersActivity.EXTRA_PEER_NAME,
+                submittedPeerName ?: peerDisplayName(peer),
+            )
+        }
+        setResult(RESULT_OK, result)
+        finish()
     }
 
     override fun onBackPressed() {
@@ -460,8 +492,7 @@ class SendActivity : BaseActivity(), AppState.Listener {
                 positive = "仍然返回",
                 destructive = true,
             ) {
-                transientSendActive = false
-                finish()
+                finishToDevice()
             }
             return
         }
@@ -485,8 +516,7 @@ class SendActivity : BaseActivity(), AppState.Listener {
                 positive = "仍然返回",
                 destructive = true,
             ) {
-                transientSendActive = false
-                finish()
+                finishToDevice()
             }
         } else {
             finish()

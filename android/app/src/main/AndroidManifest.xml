@@ -22,6 +22,13 @@
         android:name="android.hardware.wifi"
         android:required="false" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="*/*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".LanShareApp"
         android:allowBackup="false"
@@ -67,6 +74,12 @@
             android:exported="false" />
         <activity
             android:name=".ui.SettingsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.ReceivedFolderActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ui.DeviceTransfersActivity"
             android:exported="false" />
         <activity
             android:name=".ui.ScannerActivity"

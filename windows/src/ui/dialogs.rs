@@ -271,20 +271,8 @@ pub fn open_path(hwnd: HWND, path: &str) -> bool {
     result as isize > 32
 }
 
-pub fn open_folder(hwnd: HWND, path: &str) {
-    if path.is_empty() {
-        return;
-    }
-    let p = std::path::Path::new(path);
-    if p.is_dir() {
-        open_path(hwnd, path);
-        return;
-    }
-    if let Some(parent) = p.parent() {
-        open_path(hwnd, &parent.to_string_lossy());
-    } else {
-        open_path(hwnd, path);
-    }
+pub fn open_folder(hwnd: HWND, directory: &std::path::Path) -> bool {
+    directory.is_dir() && open_path(hwnd, &directory.to_string_lossy())
 }
 
 pub fn confirm_exit(hwnd: HWND, active: usize) -> bool {

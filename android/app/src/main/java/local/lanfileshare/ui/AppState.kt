@@ -78,10 +78,23 @@ class AppState private constructor(private val appContext: Context) {
             } catch (t: Throwable) {
                 error = readableError(t.message)
             }
+            // Commands such as "send" persist new tasks before returning. Take
+            // the snapshot on the same serial executor so the screen that the
+            // command navigates to cannot render one refresh behind an empty list.
+            val next = try {
+                engine.snapshot()
+            } catch (_: Throwable) {
+                null
+            }
             val finalError = error
             val finalResult = result
             main.post {
+                if (next != null) {
+                    snapshot = next
+                    loaded = true
+                }
                 onDone?.invoke(finalError, finalResult)
+                listeners.toList().forEach { it.onSnapshot(snapshot) }
                 refreshSoon()
             }
         }

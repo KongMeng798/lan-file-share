@@ -76,6 +76,7 @@ internal class TransferTask(
     var sourceUri: String,
     var sourceModified: Long,
     var updatedAt: Long,
+    val createdAt: Long = updatedAt,
 ) {
     fun tempKey(): String = tempKey(peerId, fileId, size, sha256)
 
@@ -95,6 +96,7 @@ internal class TransferTask(
         .put("source", sourceUri)
         .put("sourceModified", sourceModified)
         .put("updatedAt", updatedAt)
+        .put("createdAt", createdAt)
 
     companion object {
         fun tempKey(peerId: String, fileId: String, size: Long, sha256: String): String =
@@ -117,6 +119,9 @@ internal class TransferTask(
                 sourceUri = obj.optString("source", ""),
                 sourceModified = obj.optLong("sourceModified", 0),
                 updatedAt = obj.optLong("updatedAt", 0),
+                // Older records predate createdAt. Keep 0 so the UI can fall
+                // back to updatedAt and label it as the record update time.
+                createdAt = obj.optLong("createdAt", 0).coerceAtLeast(0),
             ).also {
                 if (!Crypto.isOpId(it.id) || it.direction !in setOf(Direction.SEND, Direction.RECEIVE, Direction.DOWNLOAD)) {
                     return null

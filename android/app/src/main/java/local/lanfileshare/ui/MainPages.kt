@@ -4,7 +4,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
 import local.lanfileshare.R
 import local.lanfileshare.service.ReceiveService
 import org.json.JSONObject
@@ -66,6 +65,10 @@ abstract class MainPage(protected val main: MainActivity) {
         scroll.post { scroll.scrollTo(0, previousScroll) }
     }
 
+    fun scrollToTop() {
+        scroll.post { scroll.scrollTo(0, 0) }
+    }
+
     protected open fun signatureOf(snapshot: JSONObject): String = snapshot.toString()
 
     protected abstract fun rebuild(snapshot: JSONObject)
@@ -110,7 +113,7 @@ abstract class MainPage(protected val main: MainActivity) {
         val tone: Int
         when {
             background && receiving && ReceiveService.running -> {
-                text = "后台接收已开启"
+                text = "后台接收服务运行中"
                 tone = main.color(R.color.online)
             }
             background -> {
@@ -145,7 +148,7 @@ abstract class MainPage(protected val main: MainActivity) {
         card.addView(main.text("只与你配对过的设备互传", 14f, main.color(R.color.ink_muted)).apply {
             setPadding(0, main.dp(6), 0, main.dp(16))
         })
-        card.addView(PillButton(main, "创建或加入设备组", PillButton.Style.PRIMARY).apply {
+        card.addView(PillButton(main, "连接另一台设备", PillButton.Style.PRIMARY).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 main.dp(52),
@@ -223,11 +226,7 @@ class DevicesPage(main: MainActivity) : MainPage(main) {
             layoutParams = LinearLayout.LayoutParams(main.dp(18), main.dp(18))
         })
         handleClick(row) {
-            if (online) {
-                main.pickFilesForDevice(peer.text("id"), name)
-            } else {
-                main.toast("设备离线，无法发送")
-            }
+            main.openDeviceTransfers(peer.text("id"), name)
         }
         return row
     }
@@ -353,138 +352,6 @@ class TransfersPage(main: MainActivity) : MainPage(main) {
             return
         }
         content.addView(main.sectionLabel("最近传输"))
-        transfers.forEach { content.addView(transferCard(it)) }
-    }
-
-    private fun transferCard(item: JSONObject): LinearLayout {
-        val name = item.text("name", "未命名文件")
-        val state = item.text("state", "sending")
-        val direction = item.text("direction", "send")
-        val done = item.number("done")
-        val size = item.number("size")
-        val error = item.text("error")
-        val active = state in setOf("sending", "receiving", "downloading", "waiting", "preparing")
-
-        val card = main.linear().apply {
-            setPadding(main.dp(14), main.dp(14), main.dp(14), main.dp(14))
-            background = main.rounded(main.color(R.color.surface), 14f, main.color(R.color.line), 1f)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = main.dp(10) }
-        }
-
-        val top = main.linear(vertical = false).apply {
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        top.addView(IconView(main).apply {
-            icon = main.fileIconFor(name)
-            layoutParams = LinearLayout.LayoutParams(main.dp(38), main.dp(38))
-        })
-        val texts = main.linear().apply {
-            setPadding(main.dp(14), 0, main.dp(10), 0)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        texts.addView(main.text(name, 16f, main.color(R.color.ink), medium = true).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        })
-        val deviceName = item.text("device", "设备")
-        val sub = main.linear(vertical = false).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, main.dp(5), 0, 0)
-        }
-        sub.addView(IconView(main).apply {
-            icon = Icon.DEVICE
-            strokeDp = 1.5f
-            setTint(main.color(R.color.ink_muted))
-            layoutParams = LinearLayout.LayoutParams(main.dp(14), main.dp(14))
-        })
-        sub.addView(main.text(" ${directionText(direction)} · $deviceName", 13f, main.color(R.color.ink_muted)).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        })
-        texts.addView(sub)
-        top.addView(texts)
-
-        if (active) {
-            top.addView(PillButton(main, "取消", PillButton.Style.SECONDARY).apply {
-                textSize = 14f
-                minWidth = main.dp(64)
-                setPadding(main.dp(14), 0, main.dp(14), 0)
-                handleClick(this) {
-                    main.confirm(
-                        title = "取消传输？",
-                        message = "未完成的数据将被清理，需要时可以重新发送。",
-                        positive = "取消传输",
-                        destructive = true,
-                    ) {
-                        main.commandNow("cancel", JSONObject().put("id", item.text("id"))) { err ->
-                            if (err != null) main.toast(err)
-                        }
-                    }
-                }
-            })
-        } else if (state == "saved" && item.text("path").isNotBlank()) {
-            top.addView(PillButton(main, "打开", PillButton.Style.SECONDARY).apply {
-                textSize = 14f
-                minWidth = main.dp(64)
-                setPadding(main.dp(14), 0, main.dp(14), 0)
-                handleClick(this) { openSavedItem(main, item.text("path"), name) }
-            })
-        }
-        card.addView(top)
-
-        val stateTone = main.stateColor(state)
-        val stateLine = main.linear(vertical = false).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, main.dp(10), 0, 0)
-        }
-        stateLine.addView(View(main).apply {
-            layoutParams = LinearLayout.LayoutParams(main.dp(7), main.dp(7))
-            background = main.oval(stateTone)
-        })
-        stateLine.addView(View(main).apply {
-            layoutParams = LinearLayout.LayoutParams(main.dp(7), 1)
-        })
-        val stateLabel = if (state == "failed") {
-            "${stateText(state)} · ${readableError(error)}"
-        } else {
-            stateText(state)
-        }
-        stateLine.addView(main.text(stateLabel, 14f, stateTone, medium = state == "failed"))
-        card.addView(stateLine)
-
-        if (active) {
-            val progress = ProgressLine(main).apply {
-                this.progress = percentOf(done, size)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    main.dp(6),
-                ).apply { topMargin = main.dp(10) }
-            }
-            card.addView(progress)
-            val numbers = main.linear(vertical = false).apply {
-                setPadding(0, main.dp(8), 0, 0)
-            }
-            numbers.addView(main.text(
-                if (size > 0) "${formatSize(done)} / ${formatSize(size)}" else "等待大小信息",
-                13f,
-                main.color(R.color.ink_muted),
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
-                fontFeatureSettings = "tnum"
-            })
-            numbers.addView(main.text("${percentOf(done, size)}%", 13f, main.color(R.color.ink_muted)))
-            card.addView(numbers)
-        } else if (state == "saved") {
-            card.addView(main.text(
-                "已完整保存 · ${formatSize(size)}",
-                13f,
-                main.color(R.color.ink_muted),
-            ).apply { setPadding(0, main.dp(10), 0, 0) })
-        }
-        return card
+        transfers.forEach { content.addView(transferCardView(main, it)) }
     }
 }

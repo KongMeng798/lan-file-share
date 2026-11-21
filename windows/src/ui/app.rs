@@ -409,8 +409,29 @@ impl App {
         if next.name != self.snap.name && !self.name_dirty && !self.edits.name_focused() {
             self.name_text = next.name.clone();
         }
+        let first_pair = if self.snap.peers.is_empty()
+            && self.modal == Some(Modal::AddDevice)
+            && self.add_tab == AddTab::Invite
+            && self.invite_ready()
+            && next.peers.len() == 1
+        {
+            Some((next.peers[0].id.clone(), next.peers[0].online))
+        } else {
+            None
+        };
         self.snap = next;
         self.snap_loaded = true;
+        if let Some((id, online)) = first_pair {
+            self.modal = None;
+            self.invite = None;
+            self.set_view(View::Direct(id));
+            let message = if online {
+                "配对成功，选文件即可发送"
+            } else {
+                "配对成功，等待设备上线"
+            };
+            self.toast_now(message, ToastKind::Success);
+        }
         if let View::Direct(id) = self.view.clone() {
             if self.snap.peer(&id).is_none() {
                 self.view = View::Shared;
@@ -461,7 +482,7 @@ impl App {
             CommandTag::Create => {
                 self.creating = false;
                 match outcome.result {
-                    Ok(_) => self.toast_now("已创建设备组", ToastKind::Success),
+                    Ok(_) => self.show_invite_modal(),
                     Err(error) => self.toast_now(
                         &format!("创建失败：{}", friendly_error(&error)),
                         ToastKind::Error,
@@ -580,11 +601,18 @@ impl App {
                     Err(error) => self.toast_now(&error, ToastKind::Error),
                 }
             }
-            CommandTag::Send { count, peer } => match outcome.result {
+            CommandTag::Send {
+                count,
+                peer_id,
+                peer_name,
+            } => match outcome.result {
                 Ok(_) => {
+                    if self.view == View::Direct(peer_id) {
+                        self.scroll_transfers = 0.0;
+                    }
                     self.toast_now(
-                        &format!("已开始发送 {count} 个文件给 {peer}"),
-                        ToastKind::Success,
+                        &format!("已提交 {count} 个文件给 {peer_name}"),
+                        ToastKind::Info,
                     );
                 }
                 Err(error) => self.toast_now(
@@ -626,6 +654,9 @@ impl App {
         if !matches!(view, View::Transfers) {
             self.last_view = view.clone();
         }
+        if self.view != view && matches!(view, View::Direct(_) | View::Transfers) {
+            self.scroll_transfers = 0.0;
+        }
         self.view = view;
         self.focus = None;
         self.hover = None;
@@ -663,7 +694,7 @@ impl App {
                         .peer(id)
                         .map(|p| p.name.as_str())
                         .unwrap_or("设备");
-                    format!("Lan File Share - 发给 {name}")
+                    format!("Lan File Share - 与 {name} 的传输")
                 }
                 View::Transfers => "Lan File Share - 传输".into(),
                 View::Settings => "Lan File Share - 设置".into(),
@@ -965,7 +996,7 @@ impl App {
                     self.scroll_shared =
                         (self.scroll_shared + amount).clamp(0.0, self.layout.max_scroll_shared);
                 }
-                View::Transfers => {
+                View::Direct(_) | View::Transfers => {
                     self.scroll_transfers = (self.scroll_transfers + amount)
                         .clamp(0.0, self.layout.max_scroll_transfers);
                 }
@@ -973,7 +1004,6 @@ impl App {
                     self.scroll_settings =
                         (self.scroll_settings + amount).clamp(0.0, self.layout.max_scroll_settings);
                 }
-                View::Direct(_) => {}
             }
         }
         self.refresh_layout();
@@ -983,21 +1013,22 @@ impl App {
     pub fn page_scroll(&mut self, direction: i32) {
         let page = match &self.view {
             View::Shared => self.layout.shared().map(|p| p.list.h).unwrap_or(200.0),
-            View::Transfers => self.layout.transfers().map(|p| p.list.h).unwrap_or(200.0),
+            View::Direct(_) | View::Transfers => {
+                self.layout.transfers().map(|p| p.list.h).unwrap_or(200.0)
+            }
             View::Settings => self
                 .layout
                 .settings()
                 .map(|p| p.viewport.h)
                 .unwrap_or(200.0),
-            View::Direct(_) => 200.0,
         };
-        let amount = direction as f32 * (page - 48.0);
+        let amount = direction as f32 * (page - 48.0).max(0.0);
         match &self.view {
             View::Shared => {
                 self.scroll_shared =
                     (self.scroll_shared + amount).clamp(0.0, self.layout.max_scroll_shared);
             }
-            View::Transfers => {
+            View::Direct(_) | View::Transfers => {
                 self.scroll_transfers =
                     (self.scroll_transfers + amount).clamp(0.0, self.layout.max_scroll_transfers);
             }
@@ -1005,7 +1036,6 @@ impl App {
                 self.scroll_settings =
                     (self.scroll_settings + amount).clamp(0.0, self.layout.max_scroll_settings);
             }
-            View::Direct(_) => {}
         }
         self.refresh_layout();
         self.invalidate();
@@ -1020,7 +1050,7 @@ impl App {
                     0.0
                 }
             }
-            View::Transfers => {
+            View::Direct(_) | View::Transfers => {
                 self.scroll_transfers = if end {
                     self.layout.max_scroll_transfers
                 } else {
@@ -1034,7 +1064,6 @@ impl App {
                     0.0
                 }
             }
-            View::Direct(_) => {}
         }
         self.refresh_layout();
         self.invalidate();
@@ -1106,11 +1135,18 @@ impl App {
             Hit::ShareFiles => self.pick_and_share(),
             Hit::Download(peer, id) => self.start_download(&peer, &id),
             Hit::OpenTransfer(id) => {
-                if let Some(transfer) = self.snap.transfers.iter().find(|t| t.id == id) {
-                    if transfer.path.is_empty() {
-                        self.toast_now("该传输尚未保存到本机", ToastKind::Error);
-                    } else {
-                        super::dialogs::open_folder(self.hwnd, &transfer.path);
+                if let Some(directory) = self
+                    .snap
+                    .transfers
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|transfer| transfer.saved_folder())
+                {
+                    if !super::dialogs::open_folder(self.hwnd, directory) {
+                        self.toast_now(
+                            "无法打开文件夹，请检查目录是否已移动或无权访问",
+                            ToastKind::Error,
+                        );
                     }
                 }
             }
@@ -1185,27 +1221,35 @@ impl App {
         if !self.ready() || !self.snap.group {
             return;
         }
-        self.modal = Some(Modal::AddDevice);
-        self.add_tab = tab;
-        self.join_error = None;
-        if tab == AddTab::Join {
-            self.joining = false;
-            self.syncing_text = true;
-            self.edits.set_join("");
-            self.syncing_text = false;
-            self.join_text.clear();
-            self.focus = None;
-            self.refresh_layout();
-            self.edits.focus_join();
-        } else {
-            self.ensure_invite();
-            self.focus = if self.invite_ready() {
-                Some(Hit::CopyInvite)
-            } else {
-                Some(Hit::TabInvite)
-            };
-            self.refresh_layout();
+        if tab == AddTab::Invite {
+            self.show_invite_modal();
+            return;
         }
+        self.modal = Some(Modal::AddDevice);
+        self.add_tab = AddTab::Join;
+        self.join_error = None;
+        self.joining = false;
+        self.syncing_text = true;
+        self.edits.set_join("");
+        self.syncing_text = false;
+        self.join_text.clear();
+        self.focus = None;
+        self.refresh_layout();
+        self.edits.focus_join();
+        self.invalidate();
+    }
+
+    fn show_invite_modal(&mut self) {
+        self.modal = Some(Modal::AddDevice);
+        self.add_tab = AddTab::Invite;
+        self.join_error = None;
+        self.ensure_invite();
+        self.focus = if self.invite_ready() {
+            Some(Hit::CopyInvite)
+        } else {
+            Some(Hit::TabInvite)
+        };
+        self.refresh_layout();
         self.invalidate();
     }
 
@@ -1387,29 +1431,8 @@ impl App {
             self.toast_now("设备离线，未开始发送", ToastKind::Error);
             return;
         }
-        let peer_name = peer.name.clone();
-        let peer_id = peer.id.clone();
         match super::dialogs::pick_files(self.hwnd) {
-            Ok(paths) if !paths.is_empty() => {
-                let count = paths.len();
-                let strings: Vec<String> = paths
-                    .iter()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .collect();
-                if self.fire(
-                    CommandTag::Send {
-                        count,
-                        peer: peer_name.clone(),
-                    },
-                    "send",
-                    json!({ "peer": peer_id, "paths": strings }),
-                ) {
-                    self.toast_now(
-                        &format!("正在准备发送 {count} 个文件给 {peer_name}…"),
-                        ToastKind::Info,
-                    );
-                }
-            }
+            Ok(paths) if !paths.is_empty() => self.begin_send(peer_id, paths),
             Ok(_) => {}
             Err(error) => self.toast_now(&error, ToastKind::Error),
         }
@@ -1454,7 +1477,8 @@ impl App {
         if self.fire(
             CommandTag::Send {
                 count,
-                peer: name.clone(),
+                peer_id: peer_id.clone(),
+                peer_name: name.clone(),
             },
             "send",
             json!({ "peer": peer_id, "paths": strings }),
