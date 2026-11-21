@@ -1,0 +1,168 @@
+package local.lanfileshare.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+
+class WindowsInteropTest {
+    @Test(timeout = 90_000)
+    fun kotlinPeerPinsAndSendsToWindows() = withWindowsEngine { root, windows ->
+        val target = File(root, "receive").apply { check(mkdir()) }
+        windows.command("directory", JSONObject().put("path", target.path))
+        windows.command("create")
+        val invite = Invite.parse(windows.command("invite").getString("code"))
+        val identity = SoftwareIdentity.create()
+        val peer = PeerClient(identity)
+
+        assertThrows(SSLException::class.java) {
+            peer.pair(invite.copy(id = Crypto.randomHex(32)), "测试手机", "android")
+        }
+        val joined = requireOk(peer.pair(invite, "测试手机", "android"))
+        val events = entries(joined, "events")
+        val group = GroupLog.fromEnvelopes(events, setOf(identity.id, invite.id))
+        assertEquals(setOf(identity.id, invite.id), group.members())
+
+        val payload = ByteArray(128 * 1024 + 17) { it.toByte() }
+        val name = "跨端校验.bin"
+        val file = JSONObject()
+            .put("id", Crypto.randomHex(16))
+            .put("name", name)
+            .put("size", payload.size)
+            .put("sha256", Crypto.sha256Hex(payload))
+        peer.open(invite.host, invite.port, invite.id).use { socket ->
+            val wire = Wire(socket.inputStream, socket.outputStream)
+            wire.writeJson(JSONObject().put("op", "push").put("file", file))
+            assertEquals(0L, requireOk(wire.readJson()).getLong("offset"))
+            wire.writeRaw(payload)
+            wire.flush()
+            requireOk(wire.readJson())
+        }
+        assertArrayEquals(payload, File(target, name).readBytes())
+    }
+
+    @Test(timeout = 90_000)
+    fun windowsSendsToAndroidCoreAndDownloadsItsShare() = withWindowsEngine { root, windows ->
+        val identity = SoftwareIdentity.create()
+        val storage = TestStorage(File(root, "jvm-storage").apply { check(mkdir()) })
+        val receiveTree = storage.createReceiveTree()
+        val android = Engine(CoreEnvironment(
+            filesDir = File(root, "android-state"),
+            identity = identity,
+            storage = storage,
+            tcpPort = 0,
+            discoveryEnabled = false,
+        ))
+        android.start()
+        try {
+            requireOk(android.command("directory", JSONObject().put("path", receiveTree)))
+            requireOk(android.command("create", JSONObject()))
+            val invite = requireOk(android.command("invite", JSONObject())).getString("code")
+            val loopbackInvite = Invite.parse(invite).copy(host = "127.0.0.1").encode()
+            windows.command("join", JSONObject().put("code", loopbackInvite))
+
+            val payload = ByteArray(256 * 1024 + 7) { (it * 17).toByte() }
+            val outbound = File(root, "电脑发送.bin").apply { writeBytes(payload) }
+            windows.command("send", JSONObject()
+                .put("peer", identity.id)
+                .put("paths", JSONArray(listOf(outbound.path))))
+            await("Android core saved the direct send") {
+                entries(android.snapshot(), "transfers").firstOrNull {
+                    it.optString("name") == outbound.name && it.optString("state") == "saved"
+                }
+            }
+            assertArrayEquals(payload, storage.read(receiveTree, outbound.name))
+
+            val shareName = "手机共享.bin"
+            val sharedUri = storage.newSource(shareName, payload)
+            requireOk(android.command("share", JSONObject().put("paths", JSONArray(listOf(sharedUri)))))
+            val share = await("Windows received the Android share listing") {
+                entries(windows.command("snapshot"), "files").firstOrNull { it.optString("name") == shareName }
+            }
+            val target = File(root, "windows-receive").apply { check(mkdir()) }
+            windows.command("directory", JSONObject().put("path", target.path))
+            windows.command("download", JSONObject().put("peer", identity.id).put("id", share.getString("id")))
+            await("Windows saved the group download") {
+                entries(windows.command("snapshot"), "transfers").firstOrNull {
+                    it.optString("name") == shareName && it.optString("state") == "saved"
+                }
+            }
+            assertArrayEquals(payload, File(target, shareName).readBytes())
+        } finally {
+            android.stop()
+        }
+    }
+
+    private fun withWindowsEngine(run: (File, WindowsEngine) -> Unit) {
+        val exe = System.getenv("LANFILE_PROTOCOL_CHECK_EXE")?.let(::File)?.absoluteFile
+        assumeTrue("Set LANFILE_PROTOCOL_CHECK_EXE to run the Rust/Kotlin integration test", exe != null)
+        require(exe != null && exe.isFile) { "LANFILE_PROTOCOL_CHECK_EXE must name the compiled test host" }
+        val root = Files.createTempDirectory(exe.parentFile.toPath(), "lanfile-kotlin-").toFile()
+        try {
+            val process = ProcessBuilder(exe.path, File(root, "windows-state").path)
+                .redirectError(ProcessBuilder.Redirect.INHERIT)
+                .apply {
+                    environment()["LANFILE_PORT"] = "0"
+                    environment()["LANFILE_TESTING"] = "1"
+                }
+                .start()
+            try {
+                run(root, WindowsEngine(process))
+            } finally {
+                process.outputStream.close()
+                if (!process.waitFor(3, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private class WindowsEngine(process: Process) {
+        private val requests = process.outputStream.bufferedWriter(Charsets.UTF_8)
+        private val responses = process.inputStream.bufferedReader(Charsets.UTF_8)
+
+        init {
+            assertTrue(read().getBoolean("ready"))
+        }
+
+        fun command(name: String, args: JSONObject = JSONObject()): JSONObject {
+            requests.write(JSONObject().put("command", name).put("args", args).toString())
+            requests.newLine()
+            requests.flush()
+            val result = read()
+            return if (name == "snapshot") result else requireOk(result)
+        }
+
+        private fun read(): JSONObject =
+            JSONObject(checkNotNull(responses.readLine()) { "Windows test host exited" })
+    }
+
+    companion object {
+        private fun requireOk(result: JSONObject): JSONObject {
+            assertTrue(result.optString("error"), result.getBoolean("ok"))
+            return result
+        }
+
+        private fun entries(value: JSONObject, key: String): List<JSONObject> {
+            val array = value.getJSONArray(key)
+            return (0 until array.length()).map(array::getJSONObject)
+        }
+
+        private fun await(description: String, check: () -> JSONObject?): JSONObject {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(40)
+            while (System.nanoTime() < deadline) {
+                check()?.let { return it }
+                Thread.sleep(100)
+            }
+            error("Timed out waiting for: $description")
+        }
+    }
+}

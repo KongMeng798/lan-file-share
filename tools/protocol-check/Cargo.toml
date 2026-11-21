@@ -1,0 +1,10 @@
+[package]
+name = "lanfile-protocol-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lan_file_share = { path = "../../windows", package = "lan-file-share" }
+serde_json = "1"
+anyhow = "1"

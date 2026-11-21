@@ -1,0 +1,113 @@
+# Lan File Share
+
+用于自有设备的局域网文件工具。已配对的 Windows 和 Android 设备可以互相直发文件，也可以发布文件，让组内成员按需下载。设备在同一可互通的局域网内直接连接，无需账号、云服务或固定主机。
+
+## 安装与使用
+
+从 [GitHub Releases](https://github.com/KongMeng798/lan-file-share/releases/latest) 下载对应平台的安装包。
+
+- **Windows 11 x64**：双击 `LanFileShare-Windows-x64.msi`，完成后从开始菜单打开 **Lan File Share**。升级前从托盘退出旧版，再直接安装新版。
+- **Android 8.0 及以上**：打开 `LanFileShare-Android.apk` 安装。系统若要求授权安装来源，在系统设置中授权当前打开 APK 的应用。未选择接收目录时会保存到应用内，可从 **传输** 记录中打开。要在系统文件管理器里直接查看，使用 **设置 → 接收目录 → 更改目录**，在 `Download` 下新建并授权一个子文件夹。要在锁屏或切换应用后继续收件，在 **设置** 中开启后台接收。
+
+从 0.2.0 起，两端都可在 **设置 → 检查更新** 查询 GitHub 的正式发行版。发现新版后选择 **下载更新**，浏览器下载对应安装包，再按系统提示覆盖安装。首次从 0.1.x 升级时，从上面的发行页下载一次。更新检查需要互联网连接，局域网传输仍由设备直接完成。
+
+在一台设备创建组，从 **添加设备** 生成一次性邀请，其他设备扫码或粘贴完整邀请串加入。直发时选中目标设备并选取文件，Windows 也可以拖放。使用 **组内共享** 时，文件仍由原设备提供，成员点击下载后才保存副本。两种方式均使用接收设备设置的保存目录。
+
+Windows 安装包按当前用户安装，未做 Authenticode 签名。Android APK 使用项目本地调试证书签名。使用相同证书签名的 APK 才能直接覆盖安装并保留现有应用数据。
+
+若 Windows 首次运行提示网络访问权限，只对你信任的专用网络允许访问。设备连上同一 Wi-Fi 不一定能互通：访客网络或路由器的客户端隔离可能阻断发现和传输。取消接收或下载会清理本机暂存；从发送端取消只会停止发送，对端已收到的断点需要在接收端取消清理。
+
+- [产品范围与验收](PRODUCT.md) · [界面与交互](DESIGN.md)
+- [LAN/1 协议](PROTOCOL.md) · [界面与核心接口](UI-API.md)
+- [协作约定](AGENTS.md) · [Claude Code 指引](CLAUDE.md)
+
+## 验收范围
+
+- Windows 实际原生窗口完成配对、文件选择和直发；关闭主窗口到托盘后，接收 2 GiB 文件，传输在 512 MiB 后模拟断线，续传后的 SHA-256 一致。Rust 集成测试进一步验证直发和按需下载由同一个任务自动续传，未连接成功的离线直发不会排队。
+- 从 MSI 提取的 Windows 安装文件为 4,846,592 字节（约 4.62 MiB，不含用户文件）；同一进程的托盘空闲工作集约 33.2 MiB，从启动到该次传输完成的峰值工作集约 33.5 MiB。
+- Android API 36 模拟器用实际 APK、Keystore 和系统授权目录验证熄屏接收；经本机端口转发模拟连接断开，2 GiB 文件从 512 MiB 续传，保存后 SHA-256 一致。模拟器未覆盖真实 Wi-Fi 和手机厂商的后台限制。
+- Windows 0.1.1 已在 AppData 重定向到其他卷的环境中从 0.1.0 覆盖安装，从开始菜单启动后成功初始化设备身份和接收服务。Rust 全量 39 项通过。Android 0.1.2 的 JVM 全量 70 项通过，包含两项跨端互通测试。Rust 格式检查、Clippy 与 Android lint 均执行完成，仍有静态检查警告。
+- Android 0.1.2 在 API 36 模拟器上从 0.1.0 覆盖安装，验证了原配对与目录授权保留。用 Windows 传输引擎双向直发，并通过 Android 界面完成组内下载，落盘文件的 SHA-256 一致。也验证了默认目录中同名文件分别保存、从系统选择器新授权的目录在应用重启后仍可接收，以及缺少自选目录授权时在接收数据前报错。连接使用本机 ADB 转发。
+- 产品验收中的物理设备组合（台式机关机、笔记本与锁屏手机同网互传、断开再接回真实 Wi-Fi）还没有验证。Windows 自动续传针对应用仍在运行的任务，不保证退出程序后恢复发送。
+
+## 许可证与发布
+
+本项目使用 [MIT 许可证](LICENSE)。随源码和安装包分发的依赖许可见 [第三方声明](THIRD-PARTY-NOTICES.txt)。
+
+每次发布使用 `v主版本.次版本.修订号` 的 Git tag。正式发行版须同时上传 `LanFileShare-Windows-x64.msi` 和 `LanFileShare-Android.apk`，并提供 `SHA256SUMS.txt`。Android 官方升级包须继续使用同一签名证书，签名私钥保存在本地。Windows MSI 须保留 `UpgradeCode` 并递增产品版本。
+
+## 开发环境
+
+以下命令用于构建和验证。在项目根目录打开项目专用 PowerShell 后执行。任一步出现错误应先解决报错，再继续依赖该步骤的操作。
+
+```powershell
+.\tools\DevShell.cmd # 打开使用项目内工具链和缓存的 PowerShell
+```
+
+[DevShell.cmd](tools/DevShell.cmd) 将工具链、缓存和临时文件定位到 `.local/`。Windows 构建使用 [rust-toolchain.toml](rust-toolchain.toml) 锁定的 Rust 1.100.0（`x86_64-pc-windows-gnullvm`）、`rust-lld` 和 llvm-mingw。打包需要 `.local/extract/wix3141/` 下的 WiX 3.14.1。Android 工程使用 JDK 17、Gradle Wrapper 8.11.1、Android API 36 与 Build Tools 36.0.0。客户端运行无需 Python。
+
+新开发环境在审核并同意 [Android SDK 许可](https://developer.android.com/studio/terms) 后，可用项目环境中的 Android CLI 安装 SDK 组件。
+
+```powershell
+android "--sdk=$env:ANDROID_HOME" sdk install 'platform-tools' 'platforms/android-36' 'build-tools/36.0.0' # 安装 adb、Android 36 与构建工具
+```
+
+### Windows
+
+在**项目根目录**执行。
+
+```powershell
+cargo build --locked --release --manifest-path windows/Cargo.toml # 生成 Windows 正式构建
+```
+
+```powershell
+cargo fmt --manifest-path windows/Cargo.toml -- --check # 检查 Rust 格式
+```
+
+```powershell
+cargo clippy --locked --manifest-path windows/Cargo.toml --all-targets # 检查所有 Rust 目标并报告警告
+```
+
+```powershell
+cargo test --locked --manifest-path windows/Cargo.toml # 运行 Windows 全量测试
+```
+
+```powershell
+cargo test --locked --manifest-path windows/Cargo.toml generated_identity_round_trips_and_signs # 单独运行设备身份测试
+```
+
+```powershell
+.\tools\BuildWindowsInstaller.cmd # 构建并打包到 out/LanFileShare-Windows-x64.msi
+```
+
+### Android 与互通测试
+
+在**项目根目录**构建 Rust 互通测试宿主。Android 测试默认读取这个输出位置，宿主缺失时跳过两个跨端用例。
+
+```powershell
+cargo build --locked --release --manifest-path tools/protocol-check/Cargo.toml --target-dir windows/target # 构建供互通测试使用的 Rust 宿主
+```
+
+进入 **`android/` 目录**，运行应用构建和测试。
+
+```powershell
+.\gradlew.bat assembleDebug # 生成 app/build/outputs/apk/debug/app-debug.apk
+```
+
+```powershell
+.\gradlew.bat lintDebug # 生成 Android lint 报告
+```
+
+```powershell
+.\gradlew.bat testDebugUnitTest # 运行 Android JVM 全量测试
+```
+
+```powershell
+.\gradlew.bat testDebugUnitTest --tests 'local.lanfileshare.core.WindowsInteropTest.kotlinPeerPinsAndSendsToWindows' # 单独验证配对及 Kotlin 向 Rust 直发
+```
+
+回到**项目根目录**可运行独立协议脚本。该开发脚本需要 Python 3.11 以上及 `cryptography`，会在 `.local/` 下构造并校验样本。
+
+```powershell
+python -I tools/verify_protocol.py windows/target/release/lanfile-protocol-check.exe --bytes 2147483648 # 验证 2 GiB 断点续传及访问控制
+```

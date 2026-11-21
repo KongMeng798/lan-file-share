@@ -1,0 +1,134 @@
+package local.lanfileshare.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class InviteAndPathTest {
+    private val id = Crypto.idFromSpki(SoftwareIdentity.create().spkiDer)
+
+    private fun invite(
+        host: String = "192.168.1.20",
+        port: Int = 45167,
+        token: String = Crypto.randomToken(),
+    ) = Invite(host, port, id, token)
+
+    @Test
+    fun inviteRoundTripsAndKeepsThePrefix() {
+        val original = invite()
+        val code = original.encode()
+        assertTrue(code.startsWith(Invite.PREFIX))
+        assertFalse(code.contains('='))
+        assertEquals(original, Invite.parse(code))
+    }
+
+    @Test
+    fun inviteRejectsMalformedOrWeakValues() {
+        fun bad(code: String) {
+            try {
+                Invite.parse(code)
+                throw AssertionError("invite accepted: $code")
+            } catch (e: CoreException) {
+                assertEquals(ErrorCode.BAD_REQUEST, e.code)
+            }
+        }
+        bad("")
+        bad("LFS1.")
+        bad("LFS2." + Crypto.b64u("{}".toByteArray()))
+        bad(Invite.PREFIX + "***")
+        bad(Invite.PREFIX + Crypto.b64u("not json".toByteArray()))
+
+        val weak = Invite(host = "h", port = 45167, id = id, token = Crypto.b64u(ByteArray(15))).encode()
+        bad(weak)
+        val noHost = Invite(host = "", port = 45167, id = id, token = Crypto.randomToken()).encode()
+        bad(noHost)
+        val badPort = Invite(host = "h", port = 0, id = id, token = Crypto.randomToken()).encode()
+        bad(badPort)
+        val badId = Invite(host = "h", port = 45167, id = "a".repeat(63), token = Crypto.randomToken()).encode()
+        bad(badId)
+        bad(Invite.PREFIX + Crypto.b64u(("{\"host\":\"h\",\"port\":1,\"id\":\"$id\"}").toByteArray()))
+    }
+
+    @Test
+    fun inviteTokenLengthBounds() {
+        Invite.validateToken(Crypto.b64u(ByteArray(16)))
+        Invite.validateToken(Crypto.b64u(ByteArray(64)))
+        assertThrows(CoreException::class.java) { Invite.validateToken(Crypto.b64u(ByteArray(15))) }
+        assertThrows(CoreException::class.java) { Invite.validateToken(Crypto.b64u(ByteArray(65))) }
+        assertThrows(CoreException::class.java) { Invite.validateToken("") }
+        assertThrows(CoreException::class.java) { Invite.validateToken("a=b") }
+    }
+
+    @Test
+    fun inviteRegistryIsOneTimeAndExpires() {
+        var now = 1_000L
+        val registry = InviteRegistry { now }
+        val token = registry.create()
+        assertFalse(registry.consume(Crypto.randomToken()))
+        assertTrue(registry.consume(token))
+        assertFalse("one-time invite was reusable", registry.consume(token))
+
+        val expiring = registry.create()
+        now += Invite.VALIDITY_MS - 1
+        assertTrue(registry.consume(expiring))
+
+        val stale = registry.create()
+        now += Invite.VALIDITY_MS
+        assertFalse("expired invite was accepted", registry.consume(stale))
+    }
+
+    @Test
+    fun inviteRegistryBoundsOutstandingTokens() {
+        var now = 0L
+        val registry = InviteRegistry { now }
+        val tokens = (0 until 20).map { registry.create() }
+        // The registry keeps a bounded number; oldest tokens are dropped.
+        assertEquals(16, tokens.count { registry.consume(it) })
+    }
+
+    @Test
+    fun pathSafetyAcceptsOrdinaryNamesAndRejectsTraversal() {
+        listOf("a.txt", "照片 1.png", ".hidden", "a.b.c", "中文名字").forEach {
+            assertTrue(it, PathSafety.isValidFileName(it))
+        }
+        listOf(
+            "", ".", "..", "/etc/passwd", "a/b", "a\\b", " lead", "trail ", "trail.",
+            "line\nbreak", "nul\u0000", "del\u007f", "CON", "con.txt", "COM1", "lpt9.log",
+            "a".repeat(256),
+        ).forEach {
+            assertFalse(it, PathSafety.isValidFileName(it))
+        }
+        assertFalse(PathSafety.isValidFileName("汉".repeat(86)))
+        assertTrue(PathSafety.isValidFileName("汉".repeat(85)))
+    }
+
+    @Test
+    fun uniqueNamesNeverOverwriteAndKeepTheExtension() {
+        assertEquals("a.txt", PathSafety.uniqueName("a.txt", emptySet()))
+        assertEquals("a (1).txt", PathSafety.uniqueName("a.txt", setOf("a.txt")))
+        assertEquals("a (2).txt", PathSafety.uniqueName("a.txt", setOf("a.txt", "A (1).TXT")))
+        assertEquals("README (1)", PathSafety.uniqueName("README", setOf("readme")))
+        assertEquals("a.b (1).txt", PathSafety.uniqueName("a.b.txt", setOf("a.b.txt")))
+        assertEquals(".hidden (1)", PathSafety.uniqueName(".hidden", setOf(".hidden")))
+
+        val existing = HashSet<String>()
+        val base = "文".repeat(80) + ".txt"
+        for (i in 0 until 30) {
+            val candidate = PathSafety.uniqueName(base, existing)
+            assertTrue(candidate, PathSafety.isValidFileName(candidate))
+            assertFalse("collision $candidate", existing.any { it.equals(candidate, true) })
+            existing.add(candidate)
+        }
+    }
+
+    @Test
+    fun settingsValidateDisplayNames() {
+        assertTrue(Settings.isValidName("书房电脑"))
+        assertTrue(Settings.isValidName("  trimmed  "))
+        assertFalse(Settings.isValidName(""))
+        assertFalse(Settings.isValidName("a".repeat(65)))
+        assertFalse(Settings.isValidName("a\nb"))
+    }
+}

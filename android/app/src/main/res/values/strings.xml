@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lan File Share</string>
+    <string name="channel_receive_name">后台接收</string>
+    <string name="channel_receive_description">在同网设备发送文件时保持接收服务在线</string>
+    <string name="notification_receive_title">后台接收已开启</string>
+    <string name="notification_receive_idle">正在监听同网设备</string>
+    <string name="notification_stop">停止</string>
+    <string name="permission_camera_reason">扫描另一台设备的一次性配对二维码。</string>
+    <string name="camera_unavailable">无法使用相机</string>
+    <string name="app_description">在自有设备间收发文件</string>
+    <string name="settings_update_checking">正在连接 GitHub 检查更新…</string>
+    <string name="settings_update_available">发现新版本 v%1$s（当前 v%2$s），下载后由浏览器完成。</string>
+    <string name="settings_update_current">已是最新版本（v%1$s）。</string>
+    <string name="settings_update_failed">检查失败：%1$s</string>
+    <string name="settings_update_idle">尚未检查。点击后连接 GitHub 查询最新正式版本。</string>
+</resources>

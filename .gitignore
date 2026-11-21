@@ -1,0 +1,22 @@
+# 构建产物和本地开发缓存
+/target/
+**/target/
+.gradle/
+.kotlin/
+build/
+/out/
+/.local/
+__pycache__/
+
+# Android SDK 本机路径、IDE 元数据及签名文件
+local.properties
+.idea/
+*.iml
+*.jks
+*.keystore
+
+# 本机配置与 Windows 文件管理器元数据
+/.claude/settings.local.json
+/CLAUDE.local.md
+Thumbs.db
+Desktop.ini

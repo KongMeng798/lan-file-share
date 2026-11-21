@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="canvas">#FCFCFC</color>
+    <color name="rail">#F5F5F5</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="subtle">#EFEFEF</color>
+    <color name="selected">#E4E4E4</color>
+    <color name="line">#E6E6E6</color>
+    <color name="ink">#1B1B1B</color>
+    <color name="ink_muted">#5E5E5E</color>
+    <color name="ink_disabled">#767676</color>
+    <color name="online">#18705B</color>
+    <color name="online_bg">#E8F4EE</color>
+    <color name="waiting">#8A5408</color>
+    <color name="waiting_bg">#FCF1DC</color>
+    <color name="error">#B42332</color>
+    <color name="error_bg">#FCECEE</color>
+    <color name="transparent">#00000000</color>
+</resources>

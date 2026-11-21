@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Lan File Share" Language="2052" Codepage="936"
+           Version="0.2.0" Manufacturer="Lan File Share"
+           UpgradeCode="7936F214-387D-5233-9F6E-6DAFEAC9539E">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="已安装较新版本的 Lan File Share。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="InstallDir" Name="Lan File Share">
+          <Component Id="Application" Guid="B24EAE74-C62B-5B68-B3C9-D6251145AE03" Win64="yes">
+            <File Id="MainExecutable" Name="Lan File Share.exe" Source="$(var.AppExecutable)" />
+            <Shortcut Id="LaunchApplication" Directory="ProgramMenuFolder" Name="Lan File Share"
+                      Target="[#MainExecutable]" WorkingDirectory="InstallDir" />
+            <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\Lan File Share\Installer"
+                           Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <Feature Id="Complete" Title="Lan File Share" Level="1">
+      <ComponentRef Id="Application" />
+    </Feature>
+  </Product>
+</Wix>
