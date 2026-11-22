@@ -330,11 +330,11 @@ impl Layout {
             }
             if let Some(invite) = &modal.invite {
                 if invite.copy.contains(p) {
-                    return Some(Hit::CopyInvite);
-                }
-                if let Some(regen) = invite.regen {
-                    if regen.contains(p) {
+                    if invite.regen.is_some() {
                         return Some(Hit::RegenerateInvite);
+                    }
+                    if invite.ready {
+                        return Some(Hit::CopyInvite);
                     }
                 }
                 if invite.cancel.contains(p) {
@@ -1211,17 +1211,16 @@ impl App {
                     .as_ref()
                     .is_some_and(|i| matches!(i.status, InviteStatus::Error(_)));
                 let qr = Rect::new(card.center().x - 88.0, card.y + 166.0, 176.0, 176.0);
-                let regen = (expired || failed)
-                    .then(|| Rect::new(card.right() - 128.0, card.y + 348.0, 100.0, 18.0));
+                let copy = Rect::new(card.x + 28.0, card.y + 464.0, 190.0, 44.0);
                 invite = Some(InviteLayout {
                     heading: Rect::new(card.x + 40.0, card.y + 134.0, card.w - 80.0, 24.0),
                     qr,
                     caption: Rect::new(card.x + 40.0, card.y + 350.0, card.w - 80.0, 18.0),
                     code_label: Rect::new(card.x + 28.0, card.y + 376.0, card.w - 56.0, 18.0),
                     code: Rect::new(card.x + 28.0, card.y + 398.0, card.w - 56.0, 46.0),
-                    copy: Rect::new(card.x + 28.0, card.y + 464.0, 190.0, 44.0),
+                    copy,
                     cancel: Rect::new(card.x + 230.0, card.y + 464.0, 110.0, 44.0),
-                    regen,
+                    regen: (expired || failed).then_some(copy),
                     message: (loading || failed)
                         .then(|| Rect::new(card.x + 48.0, card.y + 238.0, card.w - 96.0, 40.0)),
                     footer: Rect::new(card.x + 28.0, card.y + 522.0, card.w - 56.0, 18.0),

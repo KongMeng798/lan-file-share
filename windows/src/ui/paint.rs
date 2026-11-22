@@ -11,7 +11,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     ReleaseDC, RestoreDC, SRCCOPY, SaveDC, SelectObject,
 };
 
-use super::app::{AddTab, App, InviteStatus, Modal, ToastKind, View};
+use super::app::{AddTab, App, Modal, ToastKind, View};
 use super::dragdrop::DropMode;
 use super::gdiplus::{
     Painter, TEXT_CENTER, TEXT_ELLIPSIS, TEXT_LEFT, TEXT_RIGHT, TEXT_WRAP, TEXT_WRAP_CENTER,
@@ -1350,52 +1350,16 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
             INK_MUTED,
             TEXT_WRAP_CENTER,
         );
-    } else if invite.expired {
-        if let Some(qr) = app.invite_qr() {
-            p.draw_qr(invite.qr.inset(6.0), &qr.modules, qr.width);
-        }
-        p.fill_round_rect(
-            Rect::new(
-                invite.qr.x + 20.0,
-                invite.qr.center().y - 16.0,
-                invite.qr.w - 40.0,
-                32.0,
-            ),
-            8.0,
-            SURFACE,
-        );
-        p.stroke_round_rect(
-            Rect::new(
-                invite.qr.x + 20.0,
-                invite.qr.center().y - 16.0,
-                invite.qr.w - 40.0,
-                32.0,
-            ),
-            8.0,
-            1.0,
-            ERROR,
-        );
-        p.text(
-            fonts.small_s,
-            Rect::new(
-                invite.qr.x + 20.0,
-                invite.qr.center().y - 16.0,
-                invite.qr.w - 40.0,
-                32.0,
-            ),
-            "已过期，请重新生成",
-            ERROR,
-            TEXT_CENTER,
-        );
     }
 
-    let caption = match &app.invite {
-        Some(invite) if invite_expired_status(invite) => "配对码已过期，请重新生成",
-        Some(invite) if matches!(invite.status, InviteStatus::Error(_)) => "检查后台服务后重试",
-        Some(invite) if matches!(invite.status, InviteStatus::Loading) => {
-            "配对码只在本机生成，不经过服务器"
-        }
-        _ => "在手机上点「扫码配对」，或粘贴下方配对码",
+    let caption = if invite.expired {
+        "配对码已过期，请重新生成"
+    } else if invite.failed {
+        "检查后台服务后重试"
+    } else if invite.loading {
+        "配对码只在本机生成，不经过服务器"
+    } else {
+        "在手机上点「扫码配对」，或粘贴下方配对码"
     };
     p.text(
         fonts.small,
@@ -1415,6 +1379,7 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
     p.fill_round_rect(invite.code, 10.0, CODE_BG);
     let code_text = app
         .invite_code()
+        .filter(|_| !invite.expired)
         .map(invite_preview)
         .unwrap_or_else(|| "—".to_string());
     p.text(
@@ -1429,42 +1394,55 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
         TEXT_ELLIPSIS,
     );
 
-    let copy_enabled = app.invite_ready();
-    draw_button(
-        app,
-        p,
-        invite.copy,
-        "",
-        true,
-        copy_enabled,
-        app.hover == Some(super::layout::Hit::CopyInvite),
-        app.pressed == Some(super::layout::Hit::CopyInvite),
-    );
-    let copy_icon = Rect::new(
-        invite.copy.x + 16.0,
-        invite.copy.center().y - 8.0,
-        16.0,
-        16.0,
-    );
-    icons::draw(
-        p,
-        Icon::Copy,
-        copy_icon,
-        if copy_enabled { SURFACE } else { INK_DISABLED },
-        1.4,
-    );
-    p.text(
-        fonts.button,
-        Rect::new(
-            invite.copy.x + 38.0,
-            invite.copy.y,
-            invite.copy.w - 46.0,
-            invite.copy.h,
-        ),
-        "复制配对码",
-        if copy_enabled { SURFACE } else { INK_DISABLED },
-        TEXT_CENTER,
-    );
+    if let Some(regen) = invite.regen {
+        draw_button(
+            app,
+            p,
+            regen,
+            "重新生成配对码",
+            true,
+            true,
+            app.hover == Some(super::layout::Hit::RegenerateInvite),
+            app.pressed == Some(super::layout::Hit::RegenerateInvite),
+        );
+    } else {
+        let copy_enabled = invite.ready;
+        draw_button(
+            app,
+            p,
+            invite.copy,
+            "",
+            true,
+            copy_enabled,
+            app.hover == Some(super::layout::Hit::CopyInvite),
+            app.pressed == Some(super::layout::Hit::CopyInvite),
+        );
+        let copy_icon = Rect::new(
+            invite.copy.x + 16.0,
+            invite.copy.center().y - 8.0,
+            16.0,
+            16.0,
+        );
+        icons::draw(
+            p,
+            Icon::Copy,
+            copy_icon,
+            if copy_enabled { SURFACE } else { INK_DISABLED },
+            1.4,
+        );
+        p.text(
+            fonts.button,
+            Rect::new(
+                invite.copy.x + 38.0,
+                invite.copy.y,
+                invite.copy.w - 46.0,
+                invite.copy.h,
+            ),
+            "复制配对码",
+            if copy_enabled { SURFACE } else { INK_DISABLED },
+            TEXT_CENTER,
+        );
+    }
     draw_button(
         app,
         p,
@@ -1475,16 +1453,6 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
         app.hover == Some(super::layout::Hit::ModalClose),
         app.pressed == Some(super::layout::Hit::ModalClose),
     );
-    if let Some(regen) = invite.regen {
-        let hovered = app.hover == Some(super::layout::Hit::RegenerateInvite);
-        p.text(
-            fonts.small_s,
-            regen,
-            "重新生成",
-            if hovered { INK } else { ERROR },
-            TEXT_RIGHT,
-        );
-    }
     p.text(
         fonts.tiny,
         invite.footer,
@@ -1492,11 +1460,6 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
         INK_MUTED,
         TEXT_CENTER,
     );
-}
-
-fn invite_expired_status(invite: &super::app::Invite) -> bool {
-    matches!(invite.status, InviteStatus::Ready)
-        && invite.at.elapsed() >= std::time::Duration::from_secs(300)
 }
 
 fn paint_join(app: &App, p: &Painter, join: &JoinLayout) {

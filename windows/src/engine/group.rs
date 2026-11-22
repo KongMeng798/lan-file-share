@@ -234,6 +234,10 @@ impl GroupStore {
         })
     }
 
+    pub fn root_id(&self) -> &str {
+        &self.root_id
+    }
+
     pub fn event_count(&self) -> usize {
         self.events.len()
     }

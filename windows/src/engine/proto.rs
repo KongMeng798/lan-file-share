@@ -227,16 +227,14 @@ fn handle_pair(
         .and_then(Value::as_str)
         .filter(|value| *value == "windows" || *value == "android")
         .map(str::to_string);
-    if !inner.consume_invite(&token_bytes) {
-        return Err(WireError::Forbidden);
-    }
-
-    let (events, local_name, group_changed) = {
+    let (events, local_name) = {
+        let _pairing = inner.try_pairing()?;
+        let root_id = consume_invite(inner, &token_bytes).ok_or(WireError::Forbidden)?;
         let mut state = inner.lock_state();
         let Some(group) = state.group.as_ref() else {
             return Err(WireError::Forbidden);
         };
-        if !group.is_member(inner.identity.id()) {
+        if group.root_id() != root_id || !group.is_member(inner.identity.id()) {
             return Err(WireError::Forbidden);
         }
         if group.revoked_ids().contains(&peer.id) {
@@ -265,9 +263,8 @@ fn handle_pair(
         set_connection_address(peer, address);
         let local_name = state.name.clone();
         let _ = super::state::save_peer_cache(&inner.data_dir, &state.peers);
-        (events, local_name, changed)
+        (events, local_name)
     };
-    let _ = group_changed;
     write_frame(
         stream,
         &json!({
@@ -388,7 +385,7 @@ fn set_connection_address(peer: &mut super::state::PeerInfo, address: Option<Soc
 
 /// Adds a one-time invitation. Returns the code consumed by the UI.
 pub fn create_invitation(inner: &Inner) -> WireResult<String> {
-    let (self_id, host, port) = {
+    let (self_id, host, port, root_id) = {
         let state = inner.lock_state();
         let Some(group) = state.group.as_ref() else {
             return Err(WireError::Forbidden);
@@ -400,6 +397,7 @@ pub fn create_invitation(inner: &Inner) -> WireResult<String> {
             inner.identity.id().to_string(),
             inner.config.advertised_host(),
             inner.tcp_port,
+            group.root_id().to_string(),
         )
     };
     let token = super::util::random_bytes(32).map_err(|_| WireError::Io)?;
@@ -414,6 +412,7 @@ pub fn create_invitation(inner: &Inner) -> WireResult<String> {
         }
         invites.push(PendingInvite {
             digest,
+            root_id,
             expires_at: now + Duration::from_secs(300),
         });
     }
@@ -427,7 +426,7 @@ pub fn create_invitation(inner: &Inner) -> WireResult<String> {
     Ok(format!("LFS1.{}", super::util::b64_encode(&bytes)))
 }
 
-pub fn consume_invite(inner: &Inner, token_bytes: &[u8]) -> bool {
+fn consume_invite(inner: &Inner, token_bytes: &[u8]) -> Option<String> {
     let digest = super::util::hex_lower(&sha2::Sha256::digest(token_bytes));
     let mut invites = inner.lock_invites();
     let now = std::time::Instant::now();
@@ -435,13 +434,7 @@ pub fn consume_invite(inner: &Inner, token_bytes: &[u8]) -> bool {
     let position = invites.iter().position(|invite| {
         super::util::constant_time_eq(invite.digest.as_bytes(), digest.as_bytes())
     });
-    match position {
-        Some(index) => {
-            invites.remove(index);
-            true
-        }
-        None => false,
-    }
+    position.map(|index| invites.remove(index).root_id)
 }
 
 /// Parsed `LFS1.` invitation used by the joining side.

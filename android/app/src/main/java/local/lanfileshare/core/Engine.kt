@@ -100,7 +100,6 @@ class Engine internal constructor(private val env: CoreEnvironment) {
     @Volatile private var startupError = ""
     @Volatile private var accessRevoked = false
     private var maintenance: Thread? = null
-    private var joinInFlight = false
 
     fun start() {
         synchronized(this) {
@@ -331,7 +330,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
             ?: throw CoreException(ErrorCode.IO, "receive service not running")
         val host = LocalNet.localIpv4()
             ?: throw CoreException(ErrorCode.IO, "no local IPv4 address")
-        val token = invites.create()
+        val token = invites.create(current.groupId)
         val code = Invite(host, active.actualPort, env.identity.id, token).encode()
         return JSONObject().put("ok", true).put("code", code)
     }
@@ -340,11 +339,13 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         val code = stringArg(args, "code")
         val invite = Invite.parse(code)
         if (invite.id == env.identity.id) throw CoreException(ErrorCode.BAD_REQUEST, "self invite")
-        synchronized(this) {
-            if (joinInFlight) throw CoreException(ErrorCode.BUSY)
-            joinInFlight = true
-        }
-        try {
+        return groupStore.withPairing {
+            if (groupStore.loadError != null) throw CoreException(ErrorCode.IO, "group state unreadable")
+            val current = groupStore.group()
+            if (current != null) {
+                requireArg(env.identity.id in current.members(), ErrorCode.FORBIDDEN, "removed from group")
+                requireArg(invite.id !in current.revoked(), ErrorCode.FORBIDDEN, "inviter revoked")
+            }
             val response = client.pair(invite, settings.name, env.platform)
             if (!response.optBoolean("ok", false)) {
                 throw CoreException(response.optString("error", ErrorCode.FORBIDDEN).protocolCode())
@@ -355,21 +356,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
             for (i in 0 until eventsArray.length()) {
                 events.add(eventsArray.getJSONObject(i))
             }
-            val existing = groupStore.group()
-            if (existing == null) {
-                val log = GroupLog.fromEnvelopes(
-                    events,
-                    requireMembers = setOf(invite.id, env.identity.id),
-                )
-                groupStore.commit(log)
-            } else {
-                requireArg(env.identity.id in existing.members(), ErrorCode.FORBIDDEN, "removed from group")
-                val merged = groupStore.mergeTrial(events)
-                requireArg(merged.groupId == existing.groupId, ErrorCode.FORBIDDEN, "different group")
-                requireArg(env.identity.id in merged.members(), ErrorCode.FORBIDDEN, "self missing")
-                requireArg(invite.id in merged.members(), ErrorCode.FORBIDDEN, "inviter missing")
-                groupStore.commit(merged)
-            }
+            groupStore.joinFrom(events, invite.id)
             val peerName = response.optString("name", "")
             if (Settings.isValidName(peerName)) groupStore.storeName(invite.id, peerName)
             val platform = response.optString("platform", "")
@@ -383,9 +370,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
             )
             accessRevoked = false
             executor.execute { syncPeerBlocking(invite.id) }
-            return okResult()
-        } finally {
-            synchronized(this) { joinInFlight = false }
+            okResult()
         }
     }
 

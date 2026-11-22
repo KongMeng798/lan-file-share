@@ -45,6 +45,7 @@ pub(super) struct Inner {
     pub tcp_port: u16,
     state: Mutex<RuntimeState>,
     invites: Mutex<Vec<PendingInvite>>,
+    pairing: Mutex<()>,
     pub tasks: Mutex<TaskTable>,
     receipts: Mutex<BTreeMap<String, Receipt>>,
     pub connections: AtomicUsize,
@@ -62,6 +63,7 @@ pub(super) struct RuntimeState {
 
 pub(super) struct PendingInvite {
     pub digest: String,
+    pub root_id: String,
     pub expires_at: Instant,
 }
 
@@ -96,8 +98,9 @@ impl Inner {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    pub fn consume_invite(&self, token: &[u8]) -> bool {
-        proto::consume_invite(self, token)
+    fn try_pairing(&self) -> std::result::Result<MutexGuard<'_, ()>, WireError> {
+        // Do not accept an incoming pairing while this device is joining a group.
+        self.pairing.try_lock().map_err(|_| WireError::Busy)
     }
 
     fn begin_sync(&self, id: &str) -> bool {
@@ -177,6 +180,7 @@ impl Engine {
                 receive_dir,
             }),
             invites: Mutex::new(Vec::new()),
+            pairing: Mutex::new(()),
             tasks: Mutex::new(tasks),
             receipts: Mutex::new(receipts),
             connections: AtomicUsize::new(0),
@@ -307,6 +311,10 @@ impl Engine {
     }
 
     fn create(&self) -> Result<Value> {
+        let _pairing = self
+            .inner
+            .try_pairing()
+            .map_err(|error| anyhow::anyhow!(wire_text(error, "无法创建设备组")))?;
         let mut state = self.inner.lock_state();
         if let Some(group) = state.group.as_ref() {
             if group.is_member(self.inner.identity.id()) {
@@ -327,21 +335,24 @@ impl Engine {
     }
 
     fn join(&self, code: &str) -> Result<Value> {
-        {
+        let _pairing = self
+            .inner
+            .try_pairing()
+            .map_err(|error| anyhow::anyhow!(wire_text(error, "无法加入设备组")))?;
+        let name = {
             let state = self.inner.lock_state();
-            if state.group.is_some() {
+            if state.group.as_ref().is_some_and(|group| {
+                group.event_count() != 1 || !group.is_member(self.inner.identity.id())
+            }) {
                 bail!("本机已有设备组，不能加入另一个设备组");
             }
-        }
+            state.name.clone()
+        };
         let invitation = Invitation::parse(code)
             .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请码无效")))?;
         let address = invitation
             .address()
             .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请地址无效")))?;
-        let name = {
-            let state = self.inner.lock_state();
-            state.name.clone()
-        };
         let mut stream = proto::connect_pinned(&self.inner, &invitation.id, address)
             .map_err(|error| anyhow::anyhow!(wire_text(error, "无法连接邀请方")))?;
         proto::write_frame(
@@ -390,8 +401,10 @@ impl Engine {
             .map(str::to_string);
         {
             let mut state = self.inner.lock_state();
-            if state.group.is_some() {
-                bail!("加入过程中本机已有设备组");
+            if state.group.as_ref().is_some_and(|group| {
+                group.event_count() != 1 || !group.is_member(self.inner.identity.id())
+            }) {
+                bail!("加入过程中本机设备组已变更");
             }
             group.save(&self.inner.data_dir)?;
             state.group = Some(group);

@@ -25,9 +25,11 @@ internal object CoreLog {
 
 internal class InviteRegistry(private val clock: () -> Long = System::currentTimeMillis) {
     private val lock = Any()
-    private val tokens = LinkedHashMap<String, Long>()
+    private data class PendingInvite(val groupId: String, val expiresAt: Long)
 
-    fun create(): String {
+    private val tokens = LinkedHashMap<String, PendingInvite>()
+
+    fun create(groupId: String): String {
         synchronized(lock) {
             pruneLocked()
             while (tokens.size >= MAX_TOKENS) {
@@ -35,13 +37,13 @@ internal class InviteRegistry(private val clock: () -> Long = System::currentTim
                 tokens.remove(oldest.key)
             }
             val token = Crypto.randomToken()
-            tokens[token] = clock() + Invite.VALIDITY_MS
+            tokens[token] = PendingInvite(groupId, clock() + Invite.VALIDITY_MS)
             return token
         }
     }
 
-    fun consume(token: String): Boolean {
-        if (token.isEmpty() || token.length > 128) return false
+    fun consume(token: String): String? {
+        if (token.isEmpty() || token.length > 128) return null
         synchronized(lock) {
             pruneLocked()
             val iterator = tokens.entries.iterator()
@@ -49,10 +51,10 @@ internal class InviteRegistry(private val clock: () -> Long = System::currentTim
                 val entry = iterator.next()
                 if (Crypto.constantTimeEquals(entry.key, token)) {
                     iterator.remove()
-                    return clock() < entry.value
+                    return entry.value.takeIf { clock() < it.expiresAt }?.groupId
                 }
             }
-            return false
+            return null
         }
     }
 
@@ -60,7 +62,7 @@ internal class InviteRegistry(private val clock: () -> Long = System::currentTim
 
     private fun pruneLocked() {
         val now = clock()
-        tokens.entries.removeIf { it.value <= now }
+        tokens.entries.removeIf { it.value.expiresAt <= now }
     }
 
     companion object {
@@ -247,30 +249,17 @@ internal class ProtocolServer(
             return
         }
         val token = strictString(request, "token")
-        if (!invites.consume(token)) {
-            session.reply(errorResult(ErrorCode.FORBIDDEN))
-            return
-        }
-        if (groupStore.group() == null || !groupStore.isMember(identity.id)) {
-            session.reply(errorResult(ErrorCode.FORBIDDEN))
-            return
-        }
-        if (session.peerId == identity.id || groupStore.isRevoked(session.peerId)) {
-            session.reply(errorResult(ErrorCode.FORBIDDEN))
-            return
+        val paired = groupStore.withPairing {
+            val groupId = invites.consume(token) ?: throw CoreException(ErrorCode.FORBIDDEN)
+            groupStore.acceptInvite(identity, groupId, session.peerId, session.peerSpki)
         }
         val name = normalizeName(request.optString("name", ""))
         val platformValue = normalizePlatform(request.optString("platform", ""))
-        if (!groupStore.isMember(session.peerId)) {
-            groupStore.append(identity, "add", Crypto.b64u(session.peerSpki))
-        }
         if (name.isNotEmpty()) groupStore.storeName(session.peerId, name)
         peerCache.markAuth(session.peerId, name, platformValue, null, null, clock())
         val response = JSONObject()
             .put("ok", true)
-            .put("events", JSONArray().also { array ->
-                groupStore.envelopes().forEach { array.put(it) }
-            })
+            .put("events", paired.envelopes())
             .put("name", selfName())
             .put("platform", platform)
         session.reply(response)

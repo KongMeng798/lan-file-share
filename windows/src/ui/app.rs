@@ -489,47 +489,59 @@ impl App {
                     ),
                 }
             }
-            CommandTag::Invite => match outcome.result {
-                Ok(value) => {
-                    let code = value
-                        .get("code")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    if code.is_empty() {
-                        let message = "邀请码为空".to_string();
+            CommandTag::Invite(requested_at) => {
+                if !self
+                    .invite
+                    .as_ref()
+                    .is_some_and(|invite| invite.at == requested_at)
+                {
+                    return;
+                }
+                match outcome.result {
+                    Ok(value) => {
+                        let code = value
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        if code.is_empty() {
+                            let message = "邀请码为空".to_string();
+                            self.invite = Some(Invite {
+                                status: InviteStatus::Error(message),
+                                code: String::new(),
+                                at: Instant::now(),
+                                qr: None,
+                            });
+                        } else {
+                            let qr = build_qr(&code);
+                            self.invite = Some(Invite {
+                                status: InviteStatus::Ready,
+                                code,
+                                at: Instant::now(),
+                                qr,
+                            });
+                            if self.modal == Some(Modal::AddDevice)
+                                && self.add_tab == AddTab::Invite
+                            {
+                                self.focus = Some(Hit::CopyInvite);
+                            }
+                        }
+                    }
+                    Err(error) => {
                         self.invite = Some(Invite {
-                            status: InviteStatus::Error(message),
+                            status: InviteStatus::Error(friendly_error(&error)),
                             code: String::new(),
                             at: Instant::now(),
                             qr: None,
                         });
-                    } else {
-                        let qr = build_qr(&code);
-                        self.invite = Some(Invite {
-                            status: InviteStatus::Ready,
-                            code,
-                            at: Instant::now(),
-                            qr,
-                        });
-                        if self.modal == Some(Modal::AddDevice) && self.add_tab == AddTab::Invite {
-                            self.focus = Some(Hit::CopyInvite);
-                        }
                     }
                 }
-                Err(error) => {
-                    self.invite = Some(Invite {
-                        status: InviteStatus::Error(friendly_error(&error)),
-                        code: String::new(),
-                        at: Instant::now(),
-                        qr: None,
-                    });
-                }
-            },
+            }
             CommandTag::Join => {
                 self.joining = false;
                 match outcome.result {
                     Ok(_) => {
+                        self.invite = None;
                         self.modal = None;
                         self.add_tab = AddTab::Invite;
                         self.join_error = None;
@@ -890,8 +902,21 @@ impl App {
         let second = self.started.elapsed().as_secs();
         if second != self.last_second {
             self.last_second = second;
-            if self.modal == Some(Modal::AddDevice) && self.add_tab == AddTab::Invite {
-                redraw = true;
+            if let Some(invite) = self
+                .layout
+                .modal
+                .as_ref()
+                .and_then(|modal| modal.invite.as_ref())
+            {
+                redraw |= invite.loading;
+                if invite.expired != self.invite_expired() {
+                    let copy_focused = self.focus == Some(Hit::CopyInvite);
+                    self.refresh_layout();
+                    if copy_focused {
+                        self.focus = Some(Hit::RegenerateInvite);
+                    }
+                    redraw = true;
+                }
             }
         }
         if redraw {
@@ -1174,6 +1199,10 @@ impl App {
                 self.close_modal()
             }
             Hit::TabInvite => {
+                if !self.snap.group {
+                    self.create_group();
+                    return;
+                }
                 self.add_tab = AddTab::Invite;
                 self.ensure_invite();
                 self.focus = if self.invite_ready() {
@@ -1218,7 +1247,7 @@ impl App {
     }
 
     pub fn open_add_modal(&mut self, tab: AddTab) {
-        if !self.ready() || !self.snap.group {
+        if !self.ready() || (tab == AddTab::Invite && !self.snap.group) {
             return;
         }
         if tab == AddTab::Invite {
@@ -1267,26 +1296,23 @@ impl App {
         if !self.ready() {
             return;
         }
+        let requested_at = Instant::now();
         self.invite = Some(Invite {
             status: InviteStatus::Loading,
             code: String::new(),
-            at: Instant::now(),
+            at: requested_at,
             qr: None,
         });
-        self.fetch_invite();
-        self.refresh_layout();
-        self.invalidate();
-    }
-
-    fn fetch_invite(&mut self) {
-        if !self.fire(CommandTag::Invite, "invite", json!({})) {
+        if !self.fire(CommandTag::Invite(requested_at), "invite", json!({})) {
             self.invite = Some(Invite {
                 status: InviteStatus::Error("传输核心尚未就绪".into()),
                 code: String::new(),
-                at: Instant::now(),
+                at: requested_at,
                 qr: None,
             });
         }
+        self.refresh_layout();
+        self.invalidate();
     }
 
     pub fn copy_invite(&mut self) {
@@ -1955,4 +1981,57 @@ fn build_qr(code: &str) -> Option<QrData> {
         .map(|color| color == qrcode::Color::Dark)
         .collect();
     Some(QrData { width, modules })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn successful_join_discards_previous_invitation_and_its_pending_result() {
+        let mut app = App::new(PathBuf::new());
+        let requested_at = Instant::now();
+        app.invite = Some(Invite {
+            status: InviteStatus::Loading,
+            code: String::new(),
+            at: requested_at,
+            qr: None,
+        });
+        app.apply_outcome(CommandOutcome {
+            tag: CommandTag::Join,
+            result: Ok(json!({"ok": true})),
+        });
+        app.apply_outcome(CommandOutcome {
+            tag: CommandTag::Invite(requested_at),
+            result: Ok(json!({"code": "previous-invite"})),
+        });
+        assert!(app.invite.is_none());
+    }
+
+    #[test]
+    fn invite_timeout_replaces_copy_action_without_an_engine_snapshot() {
+        let mut app = App::new(PathBuf::new());
+        app.width_dip = 1000.0;
+        app.height_dip = 650.0;
+        app.modal = Some(Modal::AddDevice);
+        app.add_tab = AddTab::Invite;
+        app.focus = Some(Hit::CopyInvite);
+        app.started = Instant::now() - Duration::from_secs(2);
+        app.invite = Some(Invite {
+            status: InviteStatus::Ready,
+            code: "test-code".into(),
+            at: Instant::now(),
+            qr: None,
+        });
+        app.refresh_layout();
+        let button = app.layout.hit_rect(&Hit::CopyInvite).unwrap().center();
+        assert_eq!(app.layout.hit_test(button), Some(Hit::CopyInvite));
+
+        app.invite.as_mut().unwrap().at -= Duration::from_secs(301);
+        app.on_timer();
+
+        assert_eq!(app.layout.hit_test(button), Some(Hit::RegenerateInvite));
+        assert_eq!(app.focus, Some(Hit::RegenerateInvite));
+        assert!(!app.invite_ready());
+    }
 }

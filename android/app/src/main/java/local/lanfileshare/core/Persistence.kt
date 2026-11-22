@@ -3,6 +3,7 @@ package local.lanfileshare.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.locks.ReentrantLock
 
 internal class Settings(
     private val file: File,
@@ -55,6 +56,7 @@ internal class GroupStore(
     private val selfId: String,
 ) {
     private val lock = Any()
+    private val pairing = ReentrantLock()
     private var log: GroupLog? = null
     private var name: String = ""
     private val names = LinkedHashMap<String, String>()
@@ -116,7 +118,7 @@ internal class GroupStore(
         names[id] ?: ""
     }
 
-    fun create(identity: DeviceIdentity) {
+    fun create(identity: DeviceIdentity) = withPairing {
         synchronized(lock) {
             if (log != null) throw CoreException(ErrorCode.BUSY, "group exists")
             if (loadError != null) throw CoreException(ErrorCode.IO, "group state unreadable")
@@ -128,10 +130,32 @@ internal class GroupStore(
         }
     }
 
-    fun mergeTrial(envelopes: List<JSONObject>): GroupLog {
+    // Do not accept an incoming pairing while this device is joining a group.
+    fun <T> withPairing(operation: () -> T): T {
+        if (!pairing.tryLock()) throw CoreException(ErrorCode.BUSY)
+        try {
+            return operation()
+        } finally {
+            pairing.unlock()
+        }
+    }
+
+    fun joinFrom(envelopes: List<JSONObject>, inviterId: String) {
         synchronized(lock) {
-            val current = log ?: throw CoreException(ErrorCode.FORBIDDEN, "no group")
-            return current.merge(envelopes)
+            requireArg(loadError == null, ErrorCode.IO, "group state unreadable")
+            val current = log
+            if (current != null) {
+                requireArg(selfId in current.members(), ErrorCode.FORBIDDEN, "removed from group")
+            }
+            val joined = if (current == null || current.eventCount() == 1) {
+                GroupLog.fromEnvelopes(envelopes)
+            } else {
+                current.merge(envelopes)
+            }
+            requireArg(selfId in joined.members(), ErrorCode.FORBIDDEN, "self missing")
+            requireArg(inviterId in joined.members(), ErrorCode.FORBIDDEN, "inviter missing")
+            saveLocked(joined)
+            log = joined
         }
     }
 
@@ -163,14 +187,16 @@ internal class GroupStore(
         }
     }
 
-    fun commit(merged: GroupLog) {
+    fun acceptInvite(identity: DeviceIdentity, groupId: String, peerId: String, peerSpki: ByteArray): GroupLog {
         synchronized(lock) {
-            val current = log
-            if (current != null && current.groupId != merged.groupId) {
-                throw CoreException(ErrorCode.FORBIDDEN, "different root")
-            }
-            log = merged
-            saveLocked()
+            val current = log ?: throw CoreException(ErrorCode.FORBIDDEN, "no group")
+            requireArg(current.groupId == groupId && selfId in current.members(), ErrorCode.FORBIDDEN)
+            requireArg(peerId != selfId && peerId !in current.revoked(), ErrorCode.FORBIDDEN)
+            if (peerId in current.members()) return current
+            val changed = current.append(identity, "add", Crypto.b64u(peerSpki))
+            saveLocked(changed)
+            log = changed
+            return changed
         }
     }
 
@@ -194,8 +220,8 @@ internal class GroupStore(
 
     fun snapshotNames(): Map<String, String> = synchronized(lock) { LinkedHashMap(names) }
 
-    private fun saveLocked() {
-        val current = log ?: return
+    private fun saveLocked(current: GroupLog? = log) {
+        if (current == null) return
         val nameObject = JSONObject()
         for ((key, value) in names) nameObject.put(key, value)
         AtomicFiles.writeJson(file, JSONObject()

@@ -26,10 +26,23 @@ class WindowsInteropTest {
         assertThrows(SSLException::class.java) {
             peer.pair(invite.copy(id = Crypto.randomHex(32)), "测试手机", "android")
         }
-        val joined = requireOk(peer.pair(invite, "测试手机", "android"))
-        val events = entries(joined, "events")
-        val group = GroupLog.fromEnvelopes(events, setOf(identity.id, invite.id))
-        assertEquals(setOf(identity.id, invite.id), group.members())
+        val android = Engine(CoreEnvironment(
+            filesDir = File(root, "android-state"),
+            identity = identity,
+            storage = TestStorage(File(root, "jvm-storage").apply { check(mkdir()) }),
+            tcpPort = 0,
+            discoveryEnabled = false,
+        ))
+        android.start()
+        try {
+            requireOk(android.command("create", JSONObject()))
+            requireOk(android.command("invite", JSONObject()))
+            requireOk(android.command("join", JSONObject().put("code", invite.encode())))
+            assertEquals(invite.id, entries(android.snapshot(), "peers").single().getString("id"))
+            assertEquals(identity.id, entries(windows.command("snapshot"), "peers").single().getString("id"))
+        } finally {
+            android.stop()
+        }
 
         val payload = ByteArray(128 * 1024 + 17) { it.toByte() }
         val name = "跨端校验.bin"
@@ -67,6 +80,8 @@ class WindowsInteropTest {
             requireOk(android.command("create", JSONObject()))
             val invite = requireOk(android.command("invite", JSONObject())).getString("code")
             val loopbackInvite = Invite.parse(invite).copy(host = "127.0.0.1").encode()
+            windows.command("create")
+            windows.command("invite")
             windows.command("join", JSONObject().put("code", loopbackInvite))
 
             val payload = ByteArray(256 * 1024 + 7) { (it * 17).toByte() }

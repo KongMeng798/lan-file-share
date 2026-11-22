@@ -123,13 +123,14 @@ internal class TestNode(
         val array = response.optJSONArray("events")
         checkNotNull(array) { "join response lacks events" }
         val events = (0 until array.length()).map { array.getJSONObject(it) }
-        val log = GroupLog.fromEnvelopes(events, setOf(inviter.identity.id, identity.id))
-        groupStore.commit(log)
+        groupStore.joinFrom(events, inviter.identity.id)
         groupStore.storeName(identity.id, settings.name)
         markPeer(inviter)
     }
 
-    fun join(inviter: TestNode, token: String = inviter.invites.create()): Invite {
+    fun inviteToken(): String = invites.create(checkNotNull(groupStore.groupId()))
+
+    fun join(inviter: TestNode, token: String = inviter.inviteToken()): Invite {
         val invite = Invite("127.0.0.1", inviter.port, inviter.identity.id, token)
         val response = client.pair(invite, settings.name, platform)
         check(response.optBoolean("ok")) {

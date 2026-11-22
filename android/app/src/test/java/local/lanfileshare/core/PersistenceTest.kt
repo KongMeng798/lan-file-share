@@ -144,8 +144,16 @@ class PersistenceTest {
         store.create(a)
         val other = GroupLog.create(b)
         expectCode(ErrorCode.BAD_REQUEST) { store.mergeForSync(envelopes(other), b.id) }
-        expectCode(ErrorCode.FORBIDDEN) { store.commit(other) }
-        assertEquals(1, store.group()!!.eventCount())
+        expectCode(ErrorCode.FORBIDDEN) { store.joinFrom(envelopes(other), b.id) }
+        store.append(a, "add", spki(b))
+        val originalRoot = store.groupId()
+        val invitationGroup = other.append(b, "add", spki(a))
+        expectCode(ErrorCode.BAD_REQUEST) { store.joinFrom(envelopes(invitationGroup), b.id) }
+        store.append(a, "remove", b.id)
+        expectCode(ErrorCode.BAD_REQUEST) { store.joinFrom(envelopes(invitationGroup), b.id) }
+        assertEquals(originalRoot, store.groupId())
+        assertEquals(setOf(a.id), store.memberIds())
+        assertTrue(store.isRevoked(b.id))
 
         val corrupt = File(dir(), "bad.json").apply { writeText("{\"events\":[]}") }
         val bad = GroupStore(corrupt, a.id).also { it.load() }

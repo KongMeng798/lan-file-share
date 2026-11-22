@@ -65,27 +65,27 @@ class InviteAndPathTest {
     fun inviteRegistryIsOneTimeAndExpires() {
         var now = 1_000L
         val registry = InviteRegistry { now }
-        val token = registry.create()
-        assertFalse(registry.consume(Crypto.randomToken()))
-        assertTrue(registry.consume(token))
-        assertFalse("one-time invite was reusable", registry.consume(token))
+        val token = registry.create("original-group")
+        assertEquals(null, registry.consume(Crypto.randomToken()))
+        assertEquals("original-group", registry.consume(token))
+        assertEquals("one-time invite was reusable", null, registry.consume(token))
 
-        val expiring = registry.create()
+        val expiring = registry.create("next-group")
         now += Invite.VALIDITY_MS - 1
-        assertTrue(registry.consume(expiring))
+        assertEquals("next-group", registry.consume(expiring))
 
-        val stale = registry.create()
+        val stale = registry.create("next-group")
         now += Invite.VALIDITY_MS
-        assertFalse("expired invite was accepted", registry.consume(stale))
+        assertEquals("expired invite was accepted", null, registry.consume(stale))
     }
 
     @Test
     fun inviteRegistryBoundsOutstandingTokens() {
         var now = 0L
         val registry = InviteRegistry { now }
-        val tokens = (0 until 20).map { registry.create() }
+        val tokens = (0 until 20).map { registry.create("group") }
         // The registry keeps a bounded number; oldest tokens are dropped.
-        assertEquals(16, tokens.count { registry.consume(it) })
+        assertEquals(16, tokens.count { registry.consume(it) != null })
     }
 
     @Test

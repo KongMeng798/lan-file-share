@@ -788,6 +788,48 @@ fn unauthorized_peer_cannot_sync_or_read_and_wrong_pin_fails() {
 }
 
 #[test]
+fn first_pairing_can_replace_a_group_with_only_its_root() {
+    let a_dir = scratch_dir("pair-root-a");
+    let b_dir = scratch_dir("pair-root-b");
+    let c_dir = scratch_dir("pair-root-c");
+    for dir in [&a_dir, &b_dir, &c_dir] {
+        write_config(dir, 0, Some("127.0.0.1"), &[]);
+    }
+    let a = open(&a_dir);
+    let b = open(&b_dir);
+    let c = open(&c_dir);
+    for engine in [&a, &b, &c] {
+        engine.command("create", json!({})).unwrap();
+    }
+
+    let old_invite = invite(&b);
+    let a_invite = invite(&a);
+    pair(&b, &a_invite);
+    assert_eq!(snapshot(&a)["peers"][0]["id"], device_id(&b_dir));
+    assert_eq!(snapshot(&b)["peers"][0]["id"], device_id(&a_dir));
+    let group_path = b_dir.join("group.json");
+    let paired_group = std::fs::read(&group_path).unwrap();
+
+    let rejected = c.command("join", json!({"code": encode_invitation(&old_invite)}));
+    assert!(rejected.is_err());
+    assert_eq!(std::fs::read(&group_path).unwrap(), paired_group);
+
+    let c_invite = invite(&c);
+    let rejected = b.command("join", json!({"code": encode_invitation(&c_invite)}));
+    assert!(rejected.is_err());
+    assert_eq!(std::fs::read(&group_path).unwrap(), paired_group);
+    assert!(snapshot(&c)["peers"].as_array().unwrap().is_empty());
+
+    b.command("remove", json!({"peer": device_id(&a_dir)}))
+        .unwrap();
+    let group_with_revocation = std::fs::read(&group_path).unwrap();
+    assert!(snapshot(&b)["peers"].as_array().unwrap().is_empty());
+    let rejected = b.command("join", json!({"code": encode_invitation(&c_invite)}));
+    assert!(rejected.is_err());
+    assert_eq!(std::fs::read(&group_path).unwrap(), group_with_revocation);
+}
+
+#[test]
 fn multi_file_send_reports_each_file() {
     let a_dir = scratch_dir("ma");
     let b_dir = scratch_dir("mb");

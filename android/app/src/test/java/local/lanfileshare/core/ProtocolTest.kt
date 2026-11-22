@@ -29,11 +29,14 @@ class ProtocolTest {
     fun pairedDevicesShareOneGroupAndTokensAreSingleUse() {
         val a = TestNode("A")
         val b = TestNode("B")
+        val c = TestNode("C")
         try {
             a.start()
             b.start()
             a.createGroup()
-            val token = a.invites.create()
+            b.createGroup()
+            val oldInvite = Invite("127.0.0.1", b.port, b.identity.id, b.inviteToken())
+            val token = a.inviteToken()
             val invite = Invite("127.0.0.1", a.port, a.identity.id, token)
             val response = b.client.pair(invite, "B 手机", "android")
             assertTrue(response.optString("error"), response.getBoolean("ok"))
@@ -48,9 +51,14 @@ class ProtocolTest {
             val reuse = b.client.pair(invite, "B 手机", "android")
             assertFalse(reuse.getBoolean("ok"))
             assertEquals(ErrorCode.FORBIDDEN, reuse.getString("error"))
+
+            val stale = c.client.pair(oldInvite, "C", "android")
+            assertEquals(ErrorCode.FORBIDDEN, stale.getString("error"))
+            assertEquals(setOf(a.identity.id, b.identity.id), b.groupStore.memberIds())
         } finally {
             a.cleanup()
             b.cleanup()
+            c.cleanup()
         }
     }
 
@@ -68,7 +76,7 @@ class ProtocolTest {
             assertEquals(ErrorCode.FORBIDDEN, noToken.getString("error"))
             assertFalse(a.groupStore.isMember(b.identity.id))
 
-            val valid = Invite("127.0.0.1", a.port, a.identity.id, a.invites.create())
+            val valid = Invite("127.0.0.1", a.port, a.identity.id, a.inviteToken())
             try {
                 b.client.pair(valid.copy(id = Crypto.randomHex(32)), "B", "android")
                 fail("pair accepted a wrong pinned server id")
@@ -132,11 +140,8 @@ class ProtocolTest {
             link(a, b)
             c.start()
             a.add(c)
-            val log = GroupLog.fromEnvelopes(
-                TestNode.envelopesOf(a.groupStore.group()!!),
-                setOf(a.identity.id, c.identity.id),
-            )
-            c.groupStore.commit(log)
+            val log = a.groupStore.group()!!
+            c.groupStore.joinFrom(TestNode.envelopesOf(log), a.identity.id)
             c.groupStore.storeName(c.identity.id, c.settings.name)
             assertFalse(b.groupStore.isMember(c.identity.id))
 

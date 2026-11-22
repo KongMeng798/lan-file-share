@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lan_file_share::Engine;
 use serde_json::Value;
@@ -18,7 +18,7 @@ pub type StartupSlot = Arc<Mutex<Option<Result<Engine, String>>>>;
 #[derive(Clone, Debug)]
 pub enum CommandTag {
     Create,
-    Invite,
+    Invite(Instant),
     Join,
     Remove {
         name: String,
