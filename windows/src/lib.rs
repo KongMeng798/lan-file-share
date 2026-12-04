@@ -5,7 +5,7 @@
 
 mod engine;
 
-pub use engine::Engine;
+pub use engine::{Engine, is_pin};
 
 #[cfg(test)]
 extern crate self as lan_file_share;

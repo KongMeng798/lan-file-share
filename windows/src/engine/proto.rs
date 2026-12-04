@@ -58,6 +58,19 @@ impl WireError {
 
 pub type WireResult<T> = Result<T, WireError>;
 
+pub fn require_ok(response: &Value) -> WireResult<()> {
+    if response["ok"] == true {
+        return Ok(());
+    }
+    Err(match response["error"].as_str() {
+        Some("forbidden") => WireError::Forbidden,
+        Some("busy") => WireError::Busy,
+        Some("not_found") => WireError::NotFound,
+        Some("io") => WireError::Io,
+        _ => WireError::BadRequest,
+    })
+}
+
 pub fn read_frame<R: Read>(reader: &mut R) -> WireResult<Value> {
     let mut length = [0u8; 4];
     reader
@@ -104,12 +117,22 @@ pub fn connect_pinned(
     peer_id: &str,
     address: SocketAddr,
 ) -> WireResult<ClientTlsStream> {
-    let mut tcp = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+    connect_pinned_with_timeout(inner, peer_id, address, Duration::from_secs(5), IO_TIMEOUT)
+}
+
+pub fn connect_pinned_with_timeout(
+    inner: &Inner,
+    peer_id: &str,
+    address: SocketAddr,
+    connect: Duration,
+    io: Duration,
+) -> WireResult<ClientTlsStream> {
+    let mut tcp = TcpStream::connect_timeout(&address, connect)
         .map_err(|error| WireError::from_io(&error))?;
     let _ = tcp.set_nodelay(true);
-    tcp.set_read_timeout(Some(IO_TIMEOUT))
+    tcp.set_read_timeout(Some(io))
         .map_err(|error| WireError::from_io(&error))?;
-    tcp.set_write_timeout(Some(IO_TIMEOUT))
+    tcp.set_write_timeout(Some(io))
         .map_err(|error| WireError::from_io(&error))?;
     let config = inner
         .tls
@@ -174,7 +197,7 @@ fn serve_connection(inner: &Inner, tcp: TcpStream) {
     };
     let operation = request.get("op").and_then(Value::as_str).unwrap_or("");
     let result = match operation {
-        "pair" => handle_pair(inner, &peer, &request, address, &mut stream),
+        "pair" | "pair_pin" => handle_pair(inner, &peer, &request, address, &mut stream),
         "sync" => handle_sync(inner, &peer, &request, address, &mut stream),
         "push" => super::transfer::handle_push(inner, &peer, &request, &mut stream),
         "get" => super::transfer::handle_get(inner, &peer, &request, address, &mut stream),
@@ -208,14 +231,21 @@ fn handle_pair(
     address: Option<SocketAddr>,
     stream: &mut ServerTlsStream,
 ) -> WireResult<()> {
-    let token = request
-        .get("token")
-        .and_then(Value::as_str)
-        .ok_or(WireError::BadRequest)?;
-    let token_bytes = b64_decode(token).map_err(|_| WireError::Forbidden)?;
-    if token_bytes.len() < 16 {
-        return Err(WireError::Forbidden);
-    }
+    let (digest, proof) = if request["op"] == "pair_pin" {
+        stream
+            .sock
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(|_| WireError::Io)?;
+        let (digest, proof) = super::pin::verify_client(inner, &peer.id, request, stream)?;
+        (digest, Some(proof))
+    } else {
+        let token = request["token"].as_str().ok_or(WireError::BadRequest)?;
+        let bytes = b64_decode(token).map_err(|_| WireError::Forbidden)?;
+        if bytes.len() < 16 {
+            return Err(WireError::Forbidden);
+        }
+        (super::util::hex_lower(&sha2::Sha256::digest(&bytes)), None)
+    };
     let name = sanitize_name(
         request
             .get("name")
@@ -229,7 +259,7 @@ fn handle_pair(
         .map(str::to_string);
     let (events, local_name) = {
         let _pairing = inner.try_pairing()?;
-        let root_id = consume_invite(inner, &token_bytes).ok_or(WireError::Forbidden)?;
+        let root_id = consume_invite(inner, &digest).ok_or(WireError::Forbidden)?;
         let mut state = inner.lock_state();
         let Some(group) = state.group.as_ref() else {
             return Err(WireError::Forbidden);
@@ -265,15 +295,16 @@ fn handle_pair(
         let _ = super::state::save_peer_cache(&inner.data_dir, &state.peers);
         (events, local_name)
     };
-    write_frame(
-        stream,
-        &json!({
-            "ok": true,
-            "events": events.iter().map(Envelope::to_value).collect::<Vec<_>>(),
-            "name": local_name,
-            "platform": "windows",
-        }),
-    )
+    let mut response = json!({
+        "ok": true,
+        "events": events.iter().map(Envelope::to_value).collect::<Vec<_>>(),
+        "name": local_name,
+        "platform": "windows",
+    });
+    if let Some(proof) = proof {
+        response["m2"] = json!(proof);
+    }
+    write_frame(stream, &response)
 }
 
 fn handle_sync(
@@ -384,7 +415,8 @@ fn set_connection_address(peer: &mut super::state::PeerInfo, address: Option<Soc
 }
 
 /// Adds a one-time invitation. Returns the code consumed by the UI.
-pub fn create_invitation(inner: &Inner) -> WireResult<String> {
+pub fn create_invitation(inner: &Inner) -> WireResult<Value> {
+    let _pairing = inner.try_pairing()?;
     let (self_id, host, port, root_id) = {
         let state = inner.lock_state();
         let Some(group) = state.group.as_ref() else {
@@ -395,7 +427,7 @@ pub fn create_invitation(inner: &Inner) -> WireResult<String> {
         }
         (
             inner.identity.id().to_string(),
-            inner.config.advertised_host(),
+            inner.config.advertised_host().ok_or(WireError::NotFound)?,
             inner.tcp_port,
             group.root_id().to_string(),
         )
@@ -403,19 +435,7 @@ pub fn create_invitation(inner: &Inner) -> WireResult<String> {
     let token = super::util::random_bytes(32).map_err(|_| WireError::Io)?;
     let token_text = super::util::b64_encode(&token);
     let digest = super::util::hex_lower(&sha2::Sha256::digest(&token));
-    {
-        let mut invites = inner.lock_invites();
-        let now = std::time::Instant::now();
-        invites.retain(|invite| invite.expires_at > now);
-        if invites.len() >= 32 {
-            invites.remove(0);
-        }
-        invites.push(PendingInvite {
-            digest,
-            root_id,
-            expires_at: now + Duration::from_secs(300),
-        });
-    }
+    let pin = super::pin::generate()?;
     let payload = json!({
         "host": host,
         "port": port,
@@ -423,18 +443,26 @@ pub fn create_invitation(inner: &Inner) -> WireResult<String> {
         "token": token_text,
     });
     let bytes = serde_json::to_vec(&payload).map_err(|_| WireError::Io)?;
-    Ok(format!("LFS1.{}", super::util::b64_encode(&bytes)))
+    *inner.lock_invite() = Some(PendingInvite {
+        digest,
+        root_id,
+        pin: pin.clone(),
+        attempts: 0,
+        expires_at: std::time::Instant::now() + Duration::from_secs(300),
+    });
+    Ok(json!({"ok": true, "code": pin, "qr": format!("LFS1.{}", super::util::b64_encode(&bytes))}))
 }
 
-fn consume_invite(inner: &Inner, token_bytes: &[u8]) -> Option<String> {
-    let digest = super::util::hex_lower(&sha2::Sha256::digest(token_bytes));
-    let mut invites = inner.lock_invites();
-    let now = std::time::Instant::now();
-    invites.retain(|invite| invite.expires_at > now);
-    let position = invites.iter().position(|invite| {
-        super::util::constant_time_eq(invite.digest.as_bytes(), digest.as_bytes())
-    });
-    position.map(|index| invites.remove(index).root_id)
+fn consume_invite(inner: &Inner, digest: &str) -> Option<String> {
+    let mut slot = inner.lock_invite();
+    if slot.as_ref().is_some_and(|invite| {
+        invite.expires_at > std::time::Instant::now()
+            && super::util::constant_time_eq(invite.digest.as_bytes(), digest.as_bytes())
+    }) {
+        slot.take().map(|invite| invite.root_id)
+    } else {
+        None
+    }
 }
 
 /// Parsed `LFS1.` invitation used by the joining side.

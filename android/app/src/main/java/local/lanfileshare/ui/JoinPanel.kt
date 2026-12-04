@@ -2,6 +2,8 @@ package local.lanfileshare.ui
 
 import android.text.Editable
 import android.text.InputType
+import android.text.InputFilter
+import local.lanfileshare.core.PairPin
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
@@ -67,20 +69,24 @@ class JoinPanel(
 
         view.addView(activity.text("配对码", 15f, activity.color(R.color.ink), medium = true))
         input = EditText(activity).apply {
-            hint = "输入一次性配对码"
+            hint = "输入 6 位数字"
             setTextColor(activity.color(R.color.ink))
             setHintTextColor(activity.color(R.color.ink_disabled))
             textSize = 15f
             background = activity.rounded(activity.color(R.color.surface), 14f, activity.color(R.color.line), 1f)
             setPadding(activity.dp(16), activity.dp(14), activity.dp(16), activity.dp(14))
             minHeight = activity.dp(56)
-            isSingleLine = false
-            minLines = 1
-            maxLines = 4
-            gravity = Gravity.TOP or Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            inputType = InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            filters = arrayOf(InputFilter.LengthFilter(7))
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
-            setHorizontallyScrolling(false)
+            setOnEditorActionListener { _, action, _ ->
+                if (action == android.view.inputmethod.EditorInfo.IME_ACTION_DONE && joinButtonReady()) {
+                    join(inputCode())
+                    true
+                } else false
+            }
         }
         view.addView(input, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -108,7 +114,7 @@ class JoinPanel(
                 activity.dp(52),
             )
             isEnabled = false
-            handleClick(this) { join() }
+            handleClick(this) { if (joinButtonReady()) join(inputCode()) }
         }
         view.addView(joinButton)
 
@@ -133,8 +139,7 @@ class JoinPanel(
 
     fun submitScannedCode(code: String) {
         if (busy) return
-        setCode(code)
-        join()
+        join(code.trim())
     }
 
     fun focusInput() {
@@ -150,18 +155,16 @@ class JoinPanel(
         errorView.visibility = View.GONE
     }
 
+    private fun inputCode() = input.text.toString().trim()
+
+    private fun joinButtonReady() = !busy && PairPin.valid(inputCode())
+
     private fun updateButton() {
-        joinButton.isEnabled = !busy && input.text.toString().trim().isNotEmpty()
+        joinButton.isEnabled = joinButtonReady()
         joinButton.text = if (busy) "正在加入…" else "加入设备组"
     }
 
-    private fun join() {
-        val code = input.text.toString().trim()
-        if (code.isEmpty()) return
-        if (!code.startsWith("LFS1.")) {
-            showError("这不是有效的配对码，应形如 LFS1.…")
-            return
-        }
+    private fun join(code: String) {
         busy = true
         hideError()
         updateButton()

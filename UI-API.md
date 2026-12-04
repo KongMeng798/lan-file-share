@@ -17,8 +17,8 @@
 | cmd | args | 特殊返回/说明 |
 |---|---|---|
 | `create` | `{}` | 创建本机设备组 |
-| `invite` | `{}` | `{"ok":true,"code":"LFS1.…"}`，复制原样并在界面编码二维码 |
-| `join` | `{"code":"LFS1.…"}` | 消耗一次性邀请、加入组 |
+| `invite` | `{}` | `{"ok":true,"code":"012345","qr":"LFS1.…"}`，界面仅显示和复制数字，扫码使用独立的二维码载荷 |
+| `join` | `{"code":"012345"}` 或扫码传入 `{"code":"LFS1.…"}` | 消耗一次性邀请、加入组 |
 | `remove` | `{"peer":"设备id"}` | 移除另一成员，需通过设备组同步 |
 | `rename` | `{"name":"名称"}` | 修改本机显示名 |
 | `directory` | `{"path":"本机目录或Android tree URI"}` | Android 须能持久读写所选目录。Android 传入空 `path` 可切换到应用内接收目录，快照中的 `directory` 随之为空。 |

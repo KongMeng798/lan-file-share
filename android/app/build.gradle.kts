@@ -17,8 +17,8 @@ android {
         applicationId = "local.lanfileshare"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.3.1"
+        versionCode = 7
+        versionName = "0.3.2"
     }
 
     signingConfigs {
@@ -34,6 +34,9 @@ android {
 
     buildTypes {
         debug {
+            // The signed distribution build only uses Bouncy Castle's lightweight SRP API.
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (localDebugKeystore.exists()) {
                 signingConfig = signingConfigs.getByName("localDebug")
             }
@@ -91,6 +94,7 @@ tasks.withType<Test>().configureEach {
 
 dependencies {
     implementation("com.google.zxing:core:3.5.3")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

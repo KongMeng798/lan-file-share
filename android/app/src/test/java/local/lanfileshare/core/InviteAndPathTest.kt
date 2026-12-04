@@ -65,27 +65,32 @@ class InviteAndPathTest {
     fun inviteRegistryIsOneTimeAndExpires() {
         var now = 1_000L
         val registry = InviteRegistry { now }
-        val token = registry.create("original-group")
+        val token = registry.create("original-group").token
         assertEquals(null, registry.consume(Crypto.randomToken()))
         assertEquals("original-group", registry.consume(token))
         assertEquals("one-time invite was reusable", null, registry.consume(token))
 
-        val expiring = registry.create("next-group")
+        val expiring = registry.create("next-group").token
         now += Invite.VALIDITY_MS - 1
         assertEquals("next-group", registry.consume(expiring))
 
-        val stale = registry.create("next-group")
+        val stale = registry.create("next-group").token
         now += Invite.VALIDITY_MS
         assertEquals("expired invite was accepted", null, registry.consume(stale))
     }
 
     @Test
-    fun inviteRegistryBoundsOutstandingTokens() {
-        var now = 0L
-        val registry = InviteRegistry { now }
-        val tokens = (0 until 20).map { registry.create("group") }
-        // The registry keeps a bounded number; oldest tokens are dropped.
-        assertEquals(16, tokens.count { registry.consume(it) != null })
+    fun regeneratingInvalidatesOldInviteAndBoundsPinChallenges() {
+        val registry = InviteRegistry { 0L }
+        val old = registry.create("group")
+        val current = registry.create("group")
+        assertEquals(null, registry.consume(old.token))
+        repeat(PairPin.MAX_ATTEMPTS) { assertEquals(current, registry.startPin()) }
+        assertEquals(null, registry.startPin())
+        assertEquals("group", registry.consume(current.token))
+        assertEquals(null, registry.startPin())
+        assertTrue(PairPin.valid("000001"))
+        listOf("12345", "1234567", "１２３４５６", "abcdef").forEach { assertFalse(PairPin.valid(it)) }
     }
 
     @Test

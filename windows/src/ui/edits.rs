@@ -81,7 +81,7 @@ impl Edits {
             0,
             class.as_ptr(),
             empty.as_ptr(),
-            0x4000_0000 | 0x0200_0000,
+            0x4000_0000 | 0x0200_0000 | 0x2000, // ES_NUMBER
             0,
             0,
             0,
@@ -100,9 +100,9 @@ impl Edits {
             }));
             SetWindowLongPtrW(join, GWLP_USERDATA, ctx as isize);
             SendMessageW(join, WM_SETFONT, font as usize, 1);
-            SendMessageW(join, EM_SETLIMITTEXT, 2048, 0);
+            SendMessageW(join, EM_SETLIMITTEXT, 7, 0);
             set_margins(join);
-            cue(join, "粘贴 LFS1.… 邀请码");
+            cue(join, "输入 6 位数字");
         }
 
         Self { name, join }

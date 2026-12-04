@@ -7,7 +7,8 @@ import javax.net.ssl.SSLSocket
 
 /** Pinned TLS client. One request per connection, as required by LAN/1. */
 internal class PeerClient(private val identity: DeviceIdentity) {
-    fun open(host: String, port: Int, peerId: String, timeoutMs: Int = CONNECT_TIMEOUT): SSLSocket {
+    fun open(host: String, port: Int, peerId: String, timeoutMs: Int = CONNECT_TIMEOUT,
+             handshakeMs: Int = HANDSHAKE_TIMEOUT, readMs: Int = READ_TIMEOUT): SSLSocket {
         requireArg(host.isNotBlank() && port in 1..65535, ErrorCode.NOT_FOUND, "peer address unknown")
         // Conscrypt can report no local certificate on a resumed TLS session.
         // Use a fresh context so each connection authenticates both certificates.
@@ -17,7 +18,7 @@ internal class PeerClient(private val identity: DeviceIdentity) {
             Tls.configure(socket, client = true)
             socket.tcpNoDelay = true
             socket.connect(InetSocketAddress(host, port), timeoutMs)
-            socket.soTimeout = HANDSHAKE_TIMEOUT
+            socket.soTimeout = handshakeMs
             socket.startHandshake()
             val actual = Tls.peerDeviceId(socket)
             if (actual == null || actual != peerId) {
@@ -26,7 +27,7 @@ internal class PeerClient(private val identity: DeviceIdentity) {
             if (Tls.localCertificate(socket) == null) {
                 throw CoreException(ErrorCode.FORBIDDEN, "client certificate not used")
             }
-            socket.soTimeout = READ_TIMEOUT
+            socket.soTimeout = readMs
             return socket
         } catch (e: Exception) {
             runCatching { socket.close() }
@@ -55,6 +56,13 @@ internal class PeerClient(private val identity: DeviceIdentity) {
             .put("name", name)
             .put("platform", platform)
         return request(invite.host, invite.port, invite.id, request)
+    }
+
+    fun pairPin(target: Discovery.Candidate, code: String, name: String, platform: String): JSONObject {
+        val timeout = PairPin.CLIENT_TIMEOUT_MS
+        open(target.host, target.port, target.id, timeout, timeout, timeout).use { socket ->
+            return PairPin.join(Wire(socket.inputStream, socket.outputStream), code, target.id, identity.id, name, platform)
+        }
     }
 
     fun sync(

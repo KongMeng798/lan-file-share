@@ -71,18 +71,18 @@ class OnboardingActivity : BaseActivity(), AppState.Listener {
             gravity = Gravity.CENTER
             setPadding(0, dp(32), 0, 0)
         })
-        content.addView(text("连上同一个 Wi-Fi，扫描另一台设备显示的配对二维码。", 16f, color(R.color.ink_muted)).apply {
+        content.addView(text("连上同一个 Wi-Fi，输入另一台设备的 6 位配对码，或扫描二维码。", 16f, color(R.color.ink_muted)).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(10), 0, 0)
         })
 
-        content.addView(PillButton(this, "扫码配对", PillButton.Style.PRIMARY).apply {
+        content.addView(PillButton(this, "输入配对码", PillButton.Style.PRIMARY).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
                 topMargin = dp(28)
             }
-            handleClick(this) { openScanner() }
+            handleClick(this) { openJoin() }
         })
-        content.addView(PillButton(this, "显示配对二维码", PillButton.Style.OUTLINE).apply {
+        content.addView(PillButton(this, "显示配对码", PillButton.Style.OUTLINE).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
                 topMargin = dp(10)
             }
@@ -92,11 +92,11 @@ class OnboardingActivity : BaseActivity(), AppState.Listener {
                 })
             }
         })
-        content.addView(PillButton(this, "粘贴配对码", PillButton.Style.QUIET).apply {
+        content.addView(PillButton(this, "扫码配对", PillButton.Style.QUIET).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply {
                 topMargin = dp(8)
             }
-            handleClick(this) { openJoin() }
+            handleClick(this) { openScanner() }
         })
     }
 

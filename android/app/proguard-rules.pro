@@ -1,1 +1,3 @@
-# No shrinking is enabled for the first version.
+# Keep useful class names and line numbers in diagnostics for the signed APK.
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable

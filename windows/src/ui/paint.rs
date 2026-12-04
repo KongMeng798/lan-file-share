@@ -22,7 +22,7 @@ use super::layout::{
     RemoveLayout, SettingsLayout, SharedLayout, StartupLayout, TransferSlot, TransferSlotKind,
     TransfersLayout,
 };
-use super::model::{FileKind, Transfer, format_size, invite_preview};
+use super::model::{FileKind, Transfer, format_size};
 use super::theme::{
     BUTTON_DISABLED, BUTTON_HOVER, BUTTON_PRESSED, CANVAS, CARD_BORDER, CODE_BG, DASH, DASH_ACTIVE,
     ERROR, ERROR_BG, HOVER_CARD, HOVER_RAIL, HOVER_SUBTLE, INK, INK_DISABLED, INK_MUTED, LINE,
@@ -469,7 +469,7 @@ fn paint_onboarding(app: &App, p: &Painter, page: &OnboardingLayout) {
     let create_label = if app.creating {
         "正在创建…"
     } else {
-        "显示配对二维码"
+        "显示配对码"
     };
     draw_button(
         app,
@@ -494,7 +494,7 @@ fn paint_onboarding(app: &App, p: &Painter, page: &OnboardingLayout) {
     p.text(
         fonts.tiny,
         page.footnote,
-        "用手机上的「扫码配对」扫电脑显示的二维码。",
+        "在另一台设备输入 6 位配对码，或用手机扫码。",
         INK_MUTED,
         TEXT_LEFT,
     );
@@ -1283,7 +1283,7 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
     } else if invite.expired {
         "配对码已过期"
     } else {
-        "让对方扫描二维码"
+        "让对方输入配对码，或用手机扫码"
     };
     p.text(
         fonts.section,
@@ -1359,7 +1359,7 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
     } else if invite.loading {
         "配对码只在本机生成，不经过服务器"
     } else {
-        "在手机上点「扫码配对」，或粘贴下方配对码"
+        "两台设备须连在同一局域网"
     };
     p.text(
         fonts.small,
@@ -1377,21 +1377,17 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
         TEXT_LEFT,
     );
     p.fill_round_rect(invite.code, 10.0, CODE_BG);
-    let code_text = app
-        .invite_code()
-        .filter(|_| !invite.expired)
-        .map(invite_preview)
-        .unwrap_or_else(|| "—".to_string());
+    let code_text = app.invite_code().filter(|_| !invite.expired).unwrap_or("—");
     p.text(
-        fonts.code,
+        fonts.section,
         invite.code.inset_xy(14.0, 0.0),
-        &code_text,
+        code_text,
         if app.invite_ready() {
             INK
         } else {
             INK_DISABLED
         },
-        TEXT_ELLIPSIS,
+        TEXT_CENTER,
     );
 
     if let Some(regen) = invite.regen {
@@ -1400,12 +1396,13 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
             p,
             regen,
             "重新生成配对码",
-            true,
+            invite.expired || invite.failed,
             true,
             app.hover == Some(super::layout::Hit::RegenerateInvite),
             app.pressed == Some(super::layout::Hit::RegenerateInvite),
         );
-    } else {
+    }
+    if !invite.expired && !invite.failed {
         let copy_enabled = invite.ready;
         draw_button(
             app,
@@ -1443,16 +1440,6 @@ fn paint_invite(app: &App, p: &Painter, invite: &super::layout::InviteLayout) {
             TEXT_CENTER,
         );
     }
-    draw_button(
-        app,
-        p,
-        invite.cancel,
-        "取消",
-        false,
-        true,
-        app.hover == Some(super::layout::Hit::ModalClose),
-        app.pressed == Some(super::layout::Hit::ModalClose),
-    );
     p.text(
         fonts.tiny,
         invite.footer,
@@ -1485,7 +1472,7 @@ fn paint_join(app: &App, p: &Painter, join: &JoinLayout) {
     p.text(
         fonts.small,
         join.hint,
-        "粘贴完整 LFS1.… 配对码；加入后可看到组内共享。",
+        "保持对方的配对页面打开，并连接同一局域网。",
         INK_MUTED,
         TEXT_LEFT,
     );
@@ -1522,7 +1509,7 @@ fn paint_join(app: &App, p: &Painter, join: &JoinLayout) {
         app.hover == Some(super::layout::Hit::JoinCancel),
         app.pressed == Some(super::layout::Hit::JoinCancel),
     );
-    let enabled = !app.join_text.trim().is_empty() && !app.joining;
+    let enabled = app.join_ready();
     draw_button(
         app,
         p,

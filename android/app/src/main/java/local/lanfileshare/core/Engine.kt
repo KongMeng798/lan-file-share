@@ -136,6 +136,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                         tcpPort = newServer.actualPort,
                         udpPort = env.discoveryPort,
                         onPeer = ::onPeerDiscovered,
+                        pinIsActive = { groupStore.isMember(env.identity.id) && invites.pinIsActive(groupStore.groupId()) },
                     ).also { it.start() }
                 }
                 maintenance = Thread({ maintenanceLoop() }, "lanfile-maintenance").apply {
@@ -323,30 +324,30 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         return okResult()
     }
 
-    private fun commandInvite(): JSONObject {
+    private fun commandInvite(): JSONObject = groupStore.withPairing {
         val current = groupStore.group() ?: throw CoreException(ErrorCode.FORBIDDEN)
         requireArg(env.identity.id in current.members(), ErrorCode.FORBIDDEN, "removed from group")
         val active = server?.takeIf { it.isBound }
             ?: throw CoreException(ErrorCode.IO, "receive service not running")
-        val host = LocalNet.localIpv4()
-            ?: throw CoreException(ErrorCode.IO, "no local IPv4 address")
-        val token = invites.create(current.groupId)
-        val code = Invite(host, active.actualPort, env.identity.id, token).encode()
-        return JSONObject().put("ok", true).put("code", code)
+        val host = LocalNet.localIpv4() ?: throw CoreException(ErrorCode.PAIR_OFFLINE)
+        val codes = invites.create(current.groupId)
+        val qr = Invite(host, active.actualPort, env.identity.id, codes.token).encode()
+        okResult().put("code", codes.pin).put("qr", qr)
     }
 
     private fun commandJoin(args: JSONObject): JSONObject {
         val code = stringArg(args, "code")
-        val invite = Invite.parse(code)
-        if (invite.id == env.identity.id) throw CoreException(ErrorCode.BAD_REQUEST, "self invite")
         return groupStore.withPairing {
             if (groupStore.loadError != null) throw CoreException(ErrorCode.IO, "group state unreadable")
             val current = groupStore.group()
-            if (current != null) {
-                requireArg(env.identity.id in current.members(), ErrorCode.FORBIDDEN, "removed from group")
-                requireArg(invite.id !in current.revoked(), ErrorCode.FORBIDDEN, "inviter revoked")
+            requireArg(current == null || (current.eventCount() == 1 && env.identity.id in current.members()), ErrorCode.PAIR_GROUP)
+            val (target, response) = if (PairPin.valid(code)) {
+                joinPin(code)
+            } else {
+                val invite = Invite.parse(code)
+                requireArg(invite.id != env.identity.id)
+                Discovery.Candidate(invite.id, invite.host, invite.port) to client.pair(invite, settings.name, env.platform)
             }
-            val response = client.pair(invite, settings.name, env.platform)
             if (!response.optBoolean("ok", false)) {
                 throw CoreException(response.optString("error", ErrorCode.FORBIDDEN).protocolCode())
             }
@@ -356,22 +357,37 @@ class Engine internal constructor(private val env: CoreEnvironment) {
             for (i in 0 until eventsArray.length()) {
                 events.add(eventsArray.getJSONObject(i))
             }
-            groupStore.joinFrom(events, invite.id)
+            groupStore.joinFrom(events, target.id)
+            invites.clear()
             val peerName = response.optString("name", "")
-            if (Settings.isValidName(peerName)) groupStore.storeName(invite.id, peerName)
+            if (Settings.isValidName(peerName)) groupStore.storeName(target.id, peerName)
             val platform = response.optString("platform", "")
             peerCache.markAuth(
-                invite.id,
+                target.id,
                 peerName,
                 if (platform == "windows" || platform == "android") platform else "",
-                invite.host,
-                invite.port,
+                target.host,
+                target.port,
                 env.clock(),
             )
             accessRevoked = false
-            executor.execute { syncPeerBlocking(invite.id) }
+            executor.execute { syncPeerBlocking(target.id) }
             okResult()
         }
+    }
+
+    private fun joinPin(code: String): Pair<Discovery.Candidate, JSONObject> {
+        var rejected = false
+        for (target in Discovery.findInviters(env.identity.id, env.discoveryPort)) {
+            try {
+                return target to client.pairPin(target, code, settings.name, env.platform)
+            } catch (e: CoreException) {
+                if (e.code == ErrorCode.FORBIDDEN || e.code == ErrorCode.BUSY) rejected = true
+            } catch (_: java.io.IOException) {
+                // A discovery hint may be stale or unreachable; it is not authorization.
+            }
+        }
+        throw CoreException(if (rejected) ErrorCode.PAIR_REJECTED else ErrorCode.PAIR_OFFLINE)
     }
 
     private fun commandRemove(args: JSONObject): JSONObject {
@@ -576,7 +592,6 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                 break
             }
             if (!running) break
-            invites.prune()
             val now = env.clock()
             if (now - lastSync >= 10_000) {
                 lastSync = now

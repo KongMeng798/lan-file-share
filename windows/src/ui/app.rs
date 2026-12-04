@@ -504,8 +504,8 @@ impl App {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_string();
-                        if code.is_empty() {
-                            let message = "邀请码为空".to_string();
+                        if !lan_file_share::is_pin(&code) {
+                            let message = "未能生成配对码".to_string();
                             self.invite = Some(Invite {
                                 status: InviteStatus::Error(message),
                                 code: String::new(),
@@ -513,7 +513,7 @@ impl App {
                                 qr: None,
                             });
                         } else {
-                            let qr = build_qr(&code);
+                            let qr = value["qr"].as_str().and_then(build_qr);
                             self.invite = Some(Invite {
                                 status: InviteStatus::Ready,
                                 code,
@@ -1326,12 +1326,16 @@ impl App {
         }
     }
 
+    pub fn join_ready(&self) -> bool {
+        !self.joining && lan_file_share::is_pin(self.join_text.trim())
+    }
+
     pub fn submit_join(&mut self) {
         if self.joining {
             return;
         }
         let code = self.edits.join_text().trim().to_string();
-        if code.is_empty() {
+        if !lan_file_share::is_pin(&code) {
             return;
         }
         self.join_text = code.clone();
@@ -2019,13 +2023,19 @@ mod tests {
         app.started = Instant::now() - Duration::from_secs(2);
         app.invite = Some(Invite {
             status: InviteStatus::Ready,
-            code: "test-code".into(),
+            code: "012345".into(),
             at: Instant::now(),
             qr: None,
         });
         app.refresh_layout();
         let button = app.layout.hit_rect(&Hit::CopyInvite).unwrap().center();
         assert_eq!(app.layout.hit_test(button), Some(Hit::CopyInvite));
+        let regenerate = app
+            .layout
+            .hit_rect(&Hit::RegenerateInvite)
+            .unwrap()
+            .center();
+        assert_eq!(app.layout.hit_test(regenerate), Some(Hit::RegenerateInvite));
 
         app.invite.as_mut().unwrap().at -= Duration::from_secs(301);
         app.on_timer();

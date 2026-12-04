@@ -5,7 +5,9 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.net.InterfaceAddress
+import java.net.InetSocketAddress
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
 import java.net.NetworkInterface
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -16,16 +18,16 @@ internal object LocalNet {
         try {
             for (network in NetworkInterface.getNetworkInterfaces()) {
                 if (!network.isUp || network.isLoopback) continue
-                for (address in network.inetAddresses) {
-                    if (address is Inet4Address && !address.isLoopbackAddress && !address.isLinkLocalAddress) {
-                        candidates.add(address)
-                        if (address.isSiteLocalAddress) return address.hostAddress
-                    }
+                for (entry in network.interfaceAddresses) {
+                    val address = entry.address as? Inet4Address ?: continue
+                    if (entry.broadcast == null || address.isLoopbackAddress || address.isLinkLocalAddress) continue
+                    candidates.add(address)
+                    if (address.isSiteLocalAddress && network.name.startsWith("wlan")) return address.hostAddress
                 }
             }
         } catch (_: Exception) {
         }
-        return candidates.firstOrNull()?.hostAddress
+        return (candidates.firstOrNull { it.isSiteLocalAddress } ?: candidates.firstOrNull())?.hostAddress
     }
 
     fun broadcastAddresses(): List<InetAddress> {
@@ -56,6 +58,7 @@ internal class Discovery(
     private val tcpPort: Int,
     private val udpPort: Int,
     private val onPeer: (id: String, host: String, port: Int) -> Unit,
+    private val pinIsActive: () -> Boolean,
 ) {
     @Volatile private var running = false
     private var socket: DatagramSocket? = null
@@ -118,6 +121,17 @@ internal class Discovery(
                 val json = runCatching { JSONObject(text) }.getOrNull() ?: continue
                 val version = json.opt("lanfile")
                 if (version !is Int || version != 1) continue
+                val nonce = json.opt("find_pin") as? String
+                if (nonce != null) {
+                    val id = json.opt("id") as? String
+                    if (nonce.length == 22 && id != null && id != selfId && Crypto.isDeviceId(id) && pinIsActive()) {
+                        val reply = JSONObject().put("lanfile", 1).put("pin_here", nonce)
+                            .put("id", selfId).put("port", tcpPort).toString().toByteArray(Charsets.UTF_8)
+                        datagram.send(DatagramPacket(reply, reply.size, packet.socketAddress))
+                    }
+                    continue
+                }
+                if (json.has("pin_here")) continue
                 val id = json.opt("id")
                 val port = json.opt("port")
                 if (id !is String || !Crypto.isDeviceId(id)) continue
@@ -143,6 +157,41 @@ internal class Discovery(
             } catch (_: InterruptedException) {
                 break
             }
+        }
+    }
+
+    data class Candidate(val id: String, val host: String, val port: Int)
+
+    companion object {
+        fun findInviters(selfId: String, port: Int, targets: List<InetAddress> = LocalNet.broadcastAddresses()): List<Candidate> {
+            val nonce = Crypto.nonce()
+            val request = JSONObject().put("lanfile", 1).put("find_pin", nonce).put("id", selfId)
+                .toString().toByteArray(Charsets.UTF_8)
+            val candidates = LinkedHashSet<Candidate>()
+            DatagramSocket(InetSocketAddress("0.0.0.0", 0)).use { socket ->
+                socket.broadcast = true
+                for (address in targets) {
+                    runCatching { socket.send(DatagramPacket(request, request.size, address, port)) }
+                }
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+                val buffer = ByteArray(1024)
+                while (candidates.size < 3) {
+                    val remaining = deadline - System.nanoTime()
+                    if (remaining <= 0) break
+                    socket.soTimeout = max(1, TimeUnit.NANOSECONDS.toMillis(remaining).toInt())
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try { socket.receive(packet) } catch (_: SocketTimeoutException) { break }
+                    val reply = runCatching { JSONObject(JsonText.decodeStrict(buffer.copyOf(packet.length))) }.getOrNull() ?: continue
+                    if (reply.opt("lanfile") != 1 || reply.opt("pin_here") != nonce) continue
+                    val id = reply.opt("id") as? String ?: continue
+                    val tcpPort = reply.opt("port") as? Int ?: continue
+                    val ip = packet.address as? Inet4Address ?: continue
+                    val host = ip.hostAddress ?: continue
+                    if (id == selfId || !Crypto.isDeviceId(id) || tcpPort !in 1..65535) continue
+                    candidates.add(Candidate(id, host, tcpPort))
+                }
+            }
+            return candidates.toList()
         }
     }
 

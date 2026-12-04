@@ -9,6 +9,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
@@ -19,7 +21,7 @@ class WindowsInteropTest {
         val target = File(root, "receive").apply { check(mkdir()) }
         windows.command("directory", JSONObject().put("path", target.path))
         windows.command("create")
-        val invite = Invite.parse(windows.command("invite").getString("code"))
+        val invite = Invite.parse(windows.command("invite").getString("qr"))
         val identity = SoftwareIdentity.create()
         val peer = PeerClient(identity)
 
@@ -62,6 +64,29 @@ class WindowsInteropTest {
         assertArrayEquals(payload, File(target, name).readBytes())
     }
 
+    @Test(timeout = 45_000)
+    fun androidDiscoversWindowsAndOnlyTheCorrectPinJoins() = withWindowsEngine(listenForPin = true) { _, windows ->
+        windows.command("create")
+        val before = windows.command("invite")
+        val invitation = windows.command("invite")
+        val pin = invitation.getString("code")
+        assertTrue(PairPin.valid(pin))
+        val invite = Invite.parse(invitation.getString("qr"))
+        val joiner = SoftwareIdentity.create()
+        val client = PeerClient(joiner)
+        val candidate = Discovery.findInviters(joiner.id, windows.discoveryPort, listOf(InetAddress.getByName("127.0.0.1"))).single()
+        assertEquals(invite.id, candidate.id)
+        assertEquals(invite.port, candidate.port)
+        assertEquals(ErrorCode.FORBIDDEN, client.pair(Invite.parse(before.getString("qr")), "测试手机", "android").getString("error"))
+        val wrong = (if (pin[0] == '0') '1' else '0') + pin.substring(1)
+        val rejected = assertThrows(CoreException::class.java) { client.pairPin(candidate, wrong, "测试手机", "android") }
+        assertEquals(ErrorCode.FORBIDDEN, rejected.code)
+        assertTrue(entries(windows.command("snapshot"), "peers").isEmpty())
+        requireOk(client.pairPin(candidate, pin, "测试手机", "android"))
+        assertEquals(joiner.id, entries(windows.command("snapshot"), "peers").single().getString("id"))
+        assertEquals(ErrorCode.FORBIDDEN, client.pair(invite, "测试手机", "android").getString("error"))
+    }
+
     @Test(timeout = 90_000)
     fun windowsSendsToAndroidCoreAndDownloadsItsShare() = withWindowsEngine { root, windows ->
         val identity = SoftwareIdentity.create()
@@ -72,17 +97,16 @@ class WindowsInteropTest {
             identity = identity,
             storage = storage,
             tcpPort = 0,
-            discoveryEnabled = false,
+            discoveryPort = windows.discoveryPort,
         ))
         android.start()
         try {
             requireOk(android.command("directory", JSONObject().put("path", receiveTree)))
             requireOk(android.command("create", JSONObject()))
             val invite = requireOk(android.command("invite", JSONObject())).getString("code")
-            val loopbackInvite = Invite.parse(invite).copy(host = "127.0.0.1").encode()
             windows.command("create")
             windows.command("invite")
-            windows.command("join", JSONObject().put("code", loopbackInvite))
+            windows.command("join", JSONObject().put("code", invite))
 
             val payload = ByteArray(256 * 1024 + 7) { (it * 17).toByte() }
             val outbound = File(root, "电脑发送.bin").apply { writeBytes(payload) }
@@ -116,21 +140,24 @@ class WindowsInteropTest {
         }
     }
 
-    private fun withWindowsEngine(run: (File, WindowsEngine) -> Unit) {
+    private fun withWindowsEngine(listenForPin: Boolean = false, run: (File, WindowsEngine) -> Unit) {
         val exe = System.getenv("LANFILE_PROTOCOL_CHECK_EXE")?.let(::File)?.absoluteFile
         assumeTrue("Set LANFILE_PROTOCOL_CHECK_EXE to run the Rust/Kotlin integration test", exe != null)
         require(exe != null && exe.isFile) { "LANFILE_PROTOCOL_CHECK_EXE must name the compiled test host" }
         val root = Files.createTempDirectory(exe.parentFile.toPath(), "lanfile-kotlin-").toFile()
+        val discoveryPort = DatagramSocket(0).use { it.localPort }
         try {
             val process = ProcessBuilder(exe.path, File(root, "windows-state").path)
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .apply {
                     environment()["LANFILE_PORT"] = "0"
-                    environment()["LANFILE_TESTING"] = "1"
+                    environment()["LANFILE_HOST"] = "127.0.0.1"
+                    environment()["LANFILE_DISCOVERY_PORT"] = discoveryPort.toString()
+                    environment()["LANFILE_TESTING"] = if (listenForPin) "0" else "1"
                 }
                 .start()
             try {
-                run(root, WindowsEngine(process))
+                run(root, WindowsEngine(process, discoveryPort))
             } finally {
                 process.outputStream.close()
                 if (!process.waitFor(3, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
@@ -140,7 +167,7 @@ class WindowsInteropTest {
         }
     }
 
-    private class WindowsEngine(process: Process) {
+    private class WindowsEngine(process: Process, val discoveryPort: Int) {
         private val requests = process.outputStream.bufferedWriter(Charsets.UTF_8)
         private val responses = process.inputStream.bufferedReader(Charsets.UTF_8)
 

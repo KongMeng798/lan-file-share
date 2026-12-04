@@ -414,16 +414,6 @@ pub fn device_kind(kind: DeviceKind) -> DeviceKind {
     kind
 }
 
-pub fn invite_preview(code: &str) -> String {
-    let chars: Vec<char> = code.chars().collect();
-    if chars.len() <= 72 {
-        return code.to_string();
-    }
-    let head: String = chars.iter().take(48).collect();
-    let tail: String = chars.iter().skip(chars.len() - 16).collect();
-    format!("{head}…{tail}")
-}
-
 #[allow(dead_code)]
 fn _keep_obj_helper(value: &Value) -> bool {
     obj(value).is_some()

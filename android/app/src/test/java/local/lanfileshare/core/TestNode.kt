@@ -128,7 +128,7 @@ internal class TestNode(
         markPeer(inviter)
     }
 
-    fun inviteToken(): String = invites.create(checkNotNull(groupStore.groupId()))
+    fun inviteToken(): String = invites.create(checkNotNull(groupStore.groupId())).token
 
     fun join(inviter: TestNode, token: String = inviter.inviteToken()): Invite {
         val invite = Invite("127.0.0.1", inviter.port, inviter.identity.id, token)

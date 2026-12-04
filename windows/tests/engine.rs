@@ -209,7 +209,7 @@ fn decode_invitation(code: &str) -> Value {
 
 fn invite(engine: &Engine) -> Value {
     let result = engine.command("invite", json!({})).unwrap();
-    decode_invitation(result["code"].as_str().unwrap())
+    decode_invitation(result["qr"].as_str().unwrap())
 }
 
 fn pair(joiner: &Engine, invitation: &Value) {

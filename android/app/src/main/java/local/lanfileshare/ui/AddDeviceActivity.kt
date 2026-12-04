@@ -2,7 +2,11 @@ package local.lanfileshare.ui
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.SystemClock
+import local.lanfileshare.core.Invite
+import local.lanfileshare.core.PairPin
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -31,15 +35,18 @@ class AddDeviceActivity : BaseActivity(), AppState.Listener {
     private var busy = false
 
     private var inviteView: LinearLayout? = null
-    private var inviteCode: String? = null
+    private data class DisplayInvite(val code: String, val qr: String, val expiresAt: Long)
+    private var invitation: DisplayInvite? = null
+    private val refreshExpiry = Runnable { inviteColumn()?.let(::renderInvite) }
     private var inviteError: String? = null
+    private var discoveryLock: WifiManager.MulticastLock? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         state = AppState.get(this)
 
         val root = canvasRoot()
-        root.addView(toolbar(if (firstPairing) "配对二维码" else "添加设备") { finish() })
+        root.addView(toolbar(if (firstPairing) "显示配对码" else "添加设备") { finish() })
 
         val tabs = LinearLayout(this).apply {
             visibility = if (firstPairing) View.GONE else View.VISIBLE
@@ -81,10 +88,19 @@ class AddDeviceActivity : BaseActivity(), AppState.Listener {
 
     override fun onStart() {
         super.onStart()
+        // Answer LAN discovery in the foreground even when background reception is off.
+        discoveryLock = runCatching {
+            applicationContext.getSystemService(WifiManager::class.java)
+                ?.createMulticastLock("lanfile-pairing")?.apply { acquire() }
+        }.getOrNull()
         if (firstPairing) state.addListener(this)
+        if (showingInvite && invitation != null) inviteColumn()?.let(::renderInvite)
     }
 
     override fun onStop() {
+        contentHost.removeCallbacks(refreshExpiry)
+        discoveryLock?.let { if (it.isHeld) it.release() }
+        discoveryLock = null
         if (firstPairing) state.removeListener(this)
         super.onStop()
     }
@@ -184,7 +200,7 @@ class AddDeviceActivity : BaseActivity(), AppState.Listener {
             renderGroupRequired(column)
             return
         }
-        if (inviteCode != null || busy) {
+        if (invitation != null || busy) {
             renderInvite(column)
             return
         }
@@ -194,7 +210,7 @@ class AddDeviceActivity : BaseActivity(), AppState.Listener {
 
     private fun renderGroupRequired(column: LinearLayout, error: String? = null) {
         column.removeAllViews()
-        column.addView(text(if (firstPairing) "无法生成配对二维码" else "先创建设备组", 22f, color(R.color.ink), bold = true).apply {
+        column.addView(text(if (firstPairing) "无法生成配对码" else "先创建设备组", 22f, color(R.color.ink), bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(20), 0, 0)
         })
@@ -221,122 +237,89 @@ class AddDeviceActivity : BaseActivity(), AppState.Listener {
 
     private fun requestInvite() {
         busy = true
+        invitation = null
         inviteError = null
         inviteColumn()?.let { renderInvite(it) }
         state.command("invite") { error, result ->
+            if (isFinishing || isDestroyed) return@command
             busy = false
             if (error != null) {
                 inviteError = error
             } else {
-                inviteCode = result.text("code")
-                if (inviteCode.isNullOrBlank()) inviteError = "邀请码为空，请重试"
+                val code = result.text("code")
+                val qr = result.text("qr")
+                if (PairPin.valid(code)) invitation = DisplayInvite(code, qr, SystemClock.elapsedRealtime() + Invite.VALIDITY_MS)
+                else inviteError = "未能生成配对码"
             }
             inviteColumn()?.let { renderInvite(it) }
         }
     }
 
     private fun renderInvite(column: LinearLayout) {
+        contentHost.removeCallbacks(refreshExpiry)
         column.removeAllViews()
-        column.addView(text("让另一台设备扫码，或输入一次性配对码", 15f, color(R.color.ink_muted)).apply {
+        val current = invitation
+        val remaining = current?.let { it.expiresAt - SystemClock.elapsedRealtime() } ?: 0L
+        if (current == null || remaining <= 0) {
+            val message = when {
+                busy -> "正在生成配对码…"
+                current != null -> "配对码已过期"
+                else -> inviteError ?: return
+            }
+            column.addView(text(message, 15f, color(if (busy) R.color.ink_muted else R.color.error)))
+            if (!busy) column.addView(PillButton(this, "重新生成", PillButton.Style.OUTLINE).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(14) }
+                handleClick(this) { requestInvite() }
+            })
+            return
+        }
+        contentHost.postDelayed(refreshExpiry, remaining)
+        column.addView(text("让另一台设备输入配对码，或用手机扫码", 15f, color(R.color.ink_muted)).apply {
             gravity = Gravity.CENTER
         })
-
-        val qrCard = frame().apply {
-            layoutParams = LinearLayout.LayoutParams(dp(272), dp(272)).apply {
-                topMargin = dp(24)
+        column.addView(text(current.code, 32f, color(R.color.ink), medium = true).apply {
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        column.addView(text("5 分钟内有效 · 仅限同一局域网", 13f, color(R.color.ink_muted)).apply {
+            gravity = Gravity.CENTER
+        })
+        column.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(14) }
+            addView(PillButton(this@AddDeviceActivity, "复制配对码", PillButton.Style.PRIMARY).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
+                handleClick(this) {
+                    if (SystemClock.elapsedRealtime() < current.expiresAt) {
+                        pickupClipboard("一次性配对码", current.code)
+                        toast("已复制配对码")
+                    } else renderInvite(column)
+                }
+            })
+            addView(PillButton(this@AddDeviceActivity, "重新生成", PillButton.Style.OUTLINE).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+                handleClick(this) { requestInvite() }
+            })
+        })
+        if (current.qr.isNotEmpty()) {
+            val qrCard = frame().apply {
+                layoutParams = LinearLayout.LayoutParams(dp(224), dp(224)).apply { topMargin = dp(16) }
+                background = rounded(color(R.color.surface), 24f, color(R.color.line), 1f)
+                setPadding(dp(16), dp(16), dp(16), dp(16))
             }
-            background = rounded(color(R.color.surface), 24f, color(R.color.line), 1f)
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
-        val image = ImageView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            )
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "一次性配对二维码"
-            setBackgroundColor(color(R.color.surface))
-        }
-        qrCard.addView(image)
-        column.addView(qrCard)
-
-        val current = inviteCode
-        if (current != null) {
+            val image = ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "一次性配对二维码"
+            }
+            qrCard.addView(image)
+            column.addView(qrCard)
             state.runTask {
-                val bitmap = QrCode.encode(current, 720)
-                state.runOnMain {
-                    if (bitmap != null) {
-                        image.setImageBitmap(bitmap)
-                    } else {
-                        image.setImageDrawable(null)
-                    }
-                }
+                val bitmap = QrCode.encode(current.qr, 720)
+                state.runOnMain { image.setImageBitmap(bitmap) }
             }
-            column.addView(text("二维码 5 分钟内有效 · 仅限同一局域网", 13f, color(R.color.ink_muted)).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(10), 0, 0)
-            })
-        } else if (busy) {
-            column.addView(text("正在生成邀请…", 13f, color(R.color.ink_muted)).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(10), 0, 0)
-            })
-        }
-
-        if (inviteError != null) {
-            column.addView(text(inviteError!!, 13f, color(R.color.error)).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(10), 0, 0)
-            })
-            column.addView(PillButton(this, "重新生成", PillButton.Style.OUTLINE).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(48),
-                ).apply { topMargin = dp(14) }
-                handleClick(this) {
-                    inviteCode = null
-                    requestInvite()
-                }
-            })
-        }
-
-        if (current != null) {
-            column.addView(text("一次性配对码", 15f, color(R.color.ink), medium = true).apply {
-                setPadding(0, dp(22), 0, dp(8))
-            })
-            val codeBox = TextView(this).apply {
-                text = current
-                textSize = 12f
-                setTextColor(color(R.color.ink))
-                typeface = android.graphics.Typeface.MONOSPACE
-                setTextIsSelectable(true)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = rounded(color(R.color.surface), 14f, color(R.color.line), 1f)
-            }
-            column.addView(codeBox, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ))
-            column.addView(PillButton(this, "复制配对码", PillButton.Style.PRIMARY).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(52),
-                ).apply { topMargin = dp(14) }
-                handleClick(this) {
-                    pickupClipboard("一次性配对码", current)
-                    toast("已复制配对码")
-                }
-            })
-            column.addView(PillButton(this, "重新生成邀请", PillButton.Style.QUIET).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(48),
-                ).apply { topMargin = dp(4) }
-                handleClick(this) {
-                    inviteCode = null
-                    requestInvite()
-                }
-            })
         }
     }
 
@@ -362,7 +345,7 @@ class AddDeviceActivity : BaseActivity(), AppState.Listener {
         if (requestCode == REQ_SCAN && resultCode == RESULT_OK) {
             data?.getStringExtra(ScannerActivity.EXTRA_RESULT)?.let {
                 showJoinTab()
-                joinPanel.setCode(it)
+                joinPanel.submitScannedCode(it)
             }
         }
     }

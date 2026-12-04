@@ -25,48 +25,38 @@ internal object CoreLog {
 
 internal class InviteRegistry(private val clock: () -> Long = System::currentTimeMillis) {
     private val lock = Any()
-    private data class PendingInvite(val groupId: String, val expiresAt: Long)
+    data class Codes(val token: String, val pin: String)
+    private data class PendingInvite(val codes: Codes, val groupId: String, val expiresAt: Long, var attempts: Int = 0)
+    private var pending: PendingInvite? = null
 
-    private val tokens = LinkedHashMap<String, PendingInvite>()
-
-    fun create(groupId: String): String {
-        synchronized(lock) {
-            pruneLocked()
-            while (tokens.size >= MAX_TOKENS) {
-                val oldest = tokens.entries.first()
-                tokens.remove(oldest.key)
-            }
-            val token = Crypto.randomToken()
-            tokens[token] = PendingInvite(groupId, clock() + Invite.VALIDITY_MS)
-            return token
+    fun create(groupId: String): Codes = synchronized(lock) {
+        Codes(Crypto.randomToken(), PairPin.generate()).also {
+            pending = PendingInvite(it, groupId, clock() + Invite.VALIDITY_MS)
         }
     }
 
-    fun consume(token: String): String? {
-        if (token.isEmpty() || token.length > 128) return null
-        synchronized(lock) {
-            pruneLocked()
-            val iterator = tokens.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                if (Crypto.constantTimeEquals(entry.key, token)) {
-                    iterator.remove()
-                    return entry.value.takeIf { clock() < it.expiresAt }?.groupId
-                }
-            }
-            return null
-        }
+    fun consume(token: String): String? = synchronized(lock) {
+        val invite = current() ?: return@synchronized null
+        if (token.length > 128 || !Crypto.constantTimeEquals(invite.codes.token, token)) return@synchronized null
+        pending = null
+        invite.groupId
     }
 
-    fun prune() = synchronized(lock) { pruneLocked() }
-
-    private fun pruneLocked() {
-        val now = clock()
-        tokens.entries.removeIf { it.value.expiresAt <= now }
+    fun startPin(): Codes? = synchronized(lock) {
+        val invite = current()?.takeIf { it.attempts < PairPin.MAX_ATTEMPTS } ?: return@synchronized null
+        invite.attempts++
+        invite.codes
     }
 
-    companion object {
-        private const val MAX_TOKENS = 16
+    fun pinIsActive(groupId: String?): Boolean = synchronized(lock) {
+        current()?.let { it.groupId == groupId && it.attempts < PairPin.MAX_ATTEMPTS } == true
+    }
+
+    fun clear() = synchronized(lock) { pending = null }
+
+    private fun current(): PendingInvite? {
+        if (pending?.let { it.expiresAt <= clock() } == true) pending = null
+        return pending
     }
 }
 
@@ -220,7 +210,7 @@ internal class ProtocolServer(
             return
         }
         when (op) {
-            "pair" -> handlePair(session, request)
+            "pair", "pair_pin" -> handlePair(session, request)
             "sync" -> handleSync(session, request)
             "push" -> {
                 if (!authorized(session.peerId)) {
@@ -248,7 +238,12 @@ internal class ProtocolServer(
             session.reply(errorResult(ErrorCode.BUSY))
             return
         }
-        val token = strictString(request, "token")
+        val (token, proof) = if (request.opt("op") == "pair_pin") {
+            session.socket.soTimeout = PairPin.SERVER_TIMEOUT_MS
+            PairPin.verify(session.wire, request, identity.id, session.peerId, invites)
+        } else {
+            strictString(request, "token") to null
+        }
         val paired = groupStore.withPairing {
             val groupId = invites.consume(token) ?: throw CoreException(ErrorCode.FORBIDDEN)
             groupStore.acceptInvite(identity, groupId, session.peerId, session.peerSpki)
@@ -262,6 +257,7 @@ internal class ProtocolServer(
             .put("events", paired.envelopes())
             .put("name", selfName())
             .put("platform", platform)
+        if (proof != null) response.put("m2", proof)
         session.reply(response)
     }
 

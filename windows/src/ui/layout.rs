@@ -253,7 +253,6 @@ pub struct InviteLayout {
     pub code_label: Rect,
     pub code: Rect,
     pub copy: Rect,
-    pub cancel: Rect,
     pub regen: Option<Rect>,
     pub message: Option<Rect>,
     pub footer: Rect,
@@ -329,16 +328,11 @@ impl Layout {
                 return Some(Hit::TabJoin);
             }
             if let Some(invite) = &modal.invite {
-                if invite.copy.contains(p) {
-                    if invite.regen.is_some() {
-                        return Some(Hit::RegenerateInvite);
-                    }
-                    if invite.ready {
-                        return Some(Hit::CopyInvite);
-                    }
+                if invite.regen.is_some_and(|rect| rect.contains(p)) {
+                    return Some(Hit::RegenerateInvite);
                 }
-                if invite.cancel.contains(p) {
-                    return Some(Hit::ModalClose);
+                if invite.ready && !invite.expired && invite.copy.contains(p) {
+                    return Some(Hit::CopyInvite);
                 }
             }
             if let Some(join) = &modal.join {
@@ -559,7 +553,7 @@ impl Layout {
             }
             if let Some(_join) = &modal.join {
                 out.push(Hit::JoinEdit);
-                if !app.join_text.trim().is_empty() && !app.joining {
+                if app.join_ready() {
                     out.push(Hit::JoinSubmit);
                 }
                 out.push(Hit::JoinCancel);
@@ -1219,8 +1213,13 @@ impl App {
                     code_label: Rect::new(card.x + 28.0, card.y + 376.0, card.w - 56.0, 18.0),
                     code: Rect::new(card.x + 28.0, card.y + 398.0, card.w - 56.0, 46.0),
                     copy,
-                    cancel: Rect::new(card.x + 230.0, card.y + 464.0, 110.0, 44.0),
-                    regen: (expired || failed).then_some(copy),
+                    regen: if expired || failed {
+                        Some(copy)
+                    } else if ready {
+                        Some(Rect::new(card.x + 230.0, card.y + 464.0, 170.0, 44.0))
+                    } else {
+                        None
+                    },
                     message: (loading || failed)
                         .then(|| Rect::new(card.x + 48.0, card.y + 238.0, card.w - 96.0, 40.0)),
                     footer: Rect::new(card.x + 28.0, card.y + 522.0, card.w - 56.0, 18.0),

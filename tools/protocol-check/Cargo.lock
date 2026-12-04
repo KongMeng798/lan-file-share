@@ -520,7 +520,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "lan-file-share"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -534,6 +534,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "socket2",
+ "srp",
  "windows-sys 0.61.2",
  "x509-parser",
 ]
@@ -1043,6 +1044,16 @@ checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
  "der",
+]
+
+[[package]]
+name = "srp"
+version = "0.7.0-rc.3"
+dependencies = [
+ "crypto-bigint",
+ "crypto-common",
+ "digest",
+ "subtle",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ mod config;
 mod discovery;
 mod group;
 mod identity;
+mod pin;
 mod proto;
 mod shares;
 mod state;
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 use config::EngineConfig;
 use group::{Envelope, GroupStore};
 use identity::{Identity, TlsContext};
+pub use pin::is_pin;
 use proto::{Invitation, PeerCtx, WireError};
 use state::{FileEntry, PeerInfo};
 use transfer::{Receipt, TaskTable};
@@ -44,7 +46,7 @@ pub(super) struct Inner {
     pub tls: TlsContext,
     pub tcp_port: u16,
     state: Mutex<RuntimeState>,
-    invites: Mutex<Vec<PendingInvite>>,
+    invite: Mutex<Option<PendingInvite>>,
     pairing: Mutex<()>,
     pub tasks: Mutex<TaskTable>,
     receipts: Mutex<BTreeMap<String, Receipt>>,
@@ -65,6 +67,14 @@ pub(super) struct PendingInvite {
     pub digest: String,
     pub root_id: String,
     pub expires_at: Instant,
+    pub pin: String,
+    pub attempts: u8,
+}
+
+impl PendingInvite {
+    fn pin_active(&self) -> bool {
+        self.expires_at > Instant::now() && self.attempts < pin::MAX_ATTEMPTS
+    }
 }
 
 impl Inner {
@@ -74,10 +84,20 @@ impl Inner {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    pub fn lock_invites(&self) -> MutexGuard<'_, Vec<PendingInvite>> {
-        self.invites
+    pub fn lock_invite(&self) -> MutexGuard<'_, Option<PendingInvite>> {
+        self.invite
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn pin_is_active(&self) -> bool {
+        let state = self.lock_state();
+        self.lock_invite().as_ref().is_some_and(|invite| {
+            invite.pin_active()
+                && state.group.as_ref().is_some_and(|group| {
+                    group.root_id() == invite.root_id && group.is_member(self.identity.id())
+                })
+        })
     }
 
     pub fn lock_tasks(&self) -> MutexGuard<'_, TaskTable> {
@@ -179,7 +199,7 @@ impl Engine {
                 shares,
                 receive_dir,
             }),
-            invites: Mutex::new(Vec::new()),
+            invite: Mutex::new(None),
             pairing: Mutex::new(()),
             tasks: Mutex::new(tasks),
             receipts: Mutex::new(receipts),
@@ -329,9 +349,13 @@ impl Engine {
     }
 
     fn invite(&self) -> Result<Value> {
-        let code = proto::create_invitation(&self.inner)
-            .map_err(|error| anyhow::anyhow!(wire_text(error, "无法创建邀请")))?;
-        Ok(json!({"ok": true, "code": code}))
+        proto::create_invitation(&self.inner).map_err(|error| {
+            anyhow::anyhow!(if error == WireError::NotFound {
+                "请先连接 Wi-Fi 或有线局域网".to_string()
+            } else {
+                wire_text(error, "无法创建邀请")
+            })
+        })
     }
 
     fn join(&self, code: &str) -> Result<Value> {
@@ -348,28 +372,11 @@ impl Engine {
             }
             state.name.clone()
         };
-        let invitation = Invitation::parse(code)
-            .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请码无效")))?;
-        let address = invitation
-            .address()
-            .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请地址无效")))?;
-        let mut stream = proto::connect_pinned(&self.inner, &invitation.id, address)
-            .map_err(|error| anyhow::anyhow!(wire_text(error, "无法连接邀请方")))?;
-        proto::write_frame(
-            &mut stream,
-            &json!({
-                "op": "pair",
-                "token": invitation.token,
-                "name": name,
-                "platform": "windows",
-            }),
-        )
-        .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请请求发送失败")))?;
-        let response = proto::read_frame(&mut stream)
-            .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请方未响应")))?;
-        if response.get("ok").and_then(Value::as_bool) != Some(true) {
-            bail!(response_error(&response, "邀请已失效或被拒绝"));
-        }
+        let (inviter, address, response) = if pin::is_pin(code) {
+            self.join_pin(code, &name)?
+        } else {
+            self.join_qr(code, &name)?
+        };
         let events = response
             .get("events")
             .and_then(Value::as_array)
@@ -383,7 +390,7 @@ impl Engine {
         }
         let group =
             GroupStore::from_envelopes(envelopes, true).context("邀请方返回的设备组未通过验证")?;
-        if !group.is_member(&invitation.id) {
+        if !group.is_member(&inviter) {
             bail!("邀请方不在返回的设备组中");
         }
         if !group.is_member(self.inner.identity.id()) {
@@ -408,10 +415,11 @@ impl Engine {
             }
             group.save(&self.inner.data_dir)?;
             state.group = Some(group);
+            *self.inner.lock_invite() = None;
             let peer = state
                 .peers
-                .entry(invitation.id.clone())
-                .or_insert_with(|| PeerInfo::new(invitation.id.clone()));
+                .entry(inviter.clone())
+                .or_insert_with(|| PeerInfo::new(inviter.clone()));
             peer.name = inviter_name;
             peer.platform = platform;
             peer.addr = Some(address);
@@ -419,11 +427,51 @@ impl Engine {
             state::save_peer_cache(&self.inner.data_dir, &state.peers)?;
         }
         let inner = self.inner.clone();
-        let inviter = invitation.id.clone();
+        *self.inner.lock_invite() = None;
         std::thread::spawn(move || {
             let _ = sync_peer(&inner, &inviter);
         });
         Ok(json!({"ok": true}))
+    }
+
+    fn join_pin(&self, code: &str, name: &str) -> Result<(String, SocketAddr, Value)> {
+        let candidates = discovery::find_inviters(&self.inner)
+            .map_err(|_| anyhow::anyhow!("无法在局域网查找配对设备"))?;
+        let mut rejected = false;
+        for (id, address) in candidates {
+            match pin::request(&self.inner, &id, address, code, name) {
+                Ok(result) => return Ok((id, address, result)),
+                Err(WireError::Forbidden | WireError::Busy) => rejected = true,
+                Err(_) => {}
+            }
+        }
+        if rejected {
+            bail!("配对码错误或已失效，请让对方重新生成");
+        }
+        bail!("找不到配对设备。请确认同网，并让对方重新生成配对码。");
+    }
+
+    fn join_qr(&self, code: &str, name: &str) -> Result<(String, SocketAddr, Value)> {
+        let invite =
+            Invitation::parse(code).map_err(|_| anyhow::anyhow!("请输入对方显示的 6 位配对码"))?;
+        let address = invite
+            .address()
+            .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请地址无效")))?;
+        let mut stream = proto::connect_pinned(&self.inner, &invite.id, address)
+            .map_err(|error| anyhow::anyhow!(wire_text(error, "无法连接邀请方")))?;
+        proto::write_frame(
+            &mut stream,
+            &json!({
+                "op": "pair", "token": invite.token, "name": name, "platform": "windows",
+            }),
+        )
+        .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请请求发送失败")))?;
+        let response = proto::read_frame(&mut stream)
+            .map_err(|error| anyhow::anyhow!(wire_text(error, "邀请方未响应")))?;
+        if proto::require_ok(&response).is_err() {
+            bail!(response_error(&response, "邀请已失效或被拒绝"));
+        }
+        Ok((invite.id, address, response))
     }
 
     fn remove(&self, peer_id: &str) -> Result<Value> {
@@ -790,9 +838,13 @@ fn maintenance(inner: Arc<Inner>) {
 
 fn tick(inner: &Arc<Inner>) {
     {
-        let mut invites = inner.lock_invites();
-        let now = Instant::now();
-        invites.retain(|invite| invite.expires_at > now);
+        let mut slot = inner.lock_invite();
+        if slot
+            .as_ref()
+            .is_some_and(|invite| invite.expires_at <= Instant::now())
+        {
+            *slot = None;
+        }
     }
     let mut targets = Vec::new();
     let peers_changed = {

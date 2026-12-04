@@ -188,7 +188,7 @@ def run(proc, root, size):
     target.mkdir()
     command("directory", path=str(target))
     command("create")
-    invite_code = command("invite")["code"]
+    invite_code = command("invite")["qr"]
     prefix, payload = invite_code.split(".", 1)
     assert prefix == "LFS1"
     invite = json.loads(unb64(payload))
