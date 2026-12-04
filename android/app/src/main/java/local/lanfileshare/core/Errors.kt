@@ -19,6 +19,8 @@ internal object ErrorCode {
     const val PAIR_OFFLINE = "pair_offline"
     const val PAIR_REJECTED = "pair_rejected"
     const val PAIR_GROUP = "pair_group"
+    const val PAIR_SWITCH = "pair_switch"
+    const val PAIR_OLD_GROUP = "pair_old_group"
     const val DIRECTORY_PERMISSION = "directory_permission"
     const val DIRECTORY_WRITE = "directory_write"
     const val DIRECTORY_PUBLISH = "directory_publish"

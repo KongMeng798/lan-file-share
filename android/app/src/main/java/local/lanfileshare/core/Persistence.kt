@@ -58,6 +58,8 @@ internal class GroupStore(
     private val lock = Any()
     private val pairing = ReentrantLock()
     private var log: GroupLog? = null
+    // A stale member can still offer a retired root without its signed removals.
+    private var retiredRoots: Set<String> = emptySet()
     private var name: String = ""
     private val names = LinkedHashMap<String, String>()
     var loadError: String? = null
@@ -65,8 +67,9 @@ internal class GroupStore(
 
     fun load() {
         synchronized(lock) {
-            val json = AtomicFiles.readJson(file) ?: return
+            if (!file.exists()) return
             try {
+                val json = JSONObject(file.readText(Charsets.UTF_8))
                 val array = json.optJSONArray("events")
                     ?: throw CoreException(ErrorCode.IO, "events missing")
                 val envelopes = ArrayList<JSONObject>(array.length())
@@ -74,6 +77,9 @@ internal class GroupStore(
                     envelopes.add(array.getJSONObject(i))
                 }
                 val loaded = GroupLog.fromEnvelopes(envelopes)
+                val retired = if (json.has("retired_roots")) json.getJSONArray("retired_roots") else JSONArray()
+                retiredRoots = (0 until retired.length()).map { retired.getString(it) }.toSet()
+                requireArg(retiredRoots.all(Crypto::isDeviceId) && loaded.groupId !in retiredRoots, ErrorCode.IO)
                 log = loaded
                 name = json.optString("name", "").take(128)
                 val storedNames = json.optJSONObject("names")
@@ -96,9 +102,17 @@ internal class GroupStore(
 
     fun groupId(): String? = synchronized(lock) { log?.groupId }
 
+    fun shareGroup(current: GroupLog): ShareGroup = synchronized(lock) {
+        ShareGroup(current.groupId, retiredRoots.isEmpty())
+    }
+
     fun groupName(): String = synchronized(lock) { name }
 
     fun memberIds(): Set<String> = synchronized(lock) { log?.members() ?: emptySet() }
+
+    fun groupForPeer(peerId: String): GroupLog? = synchronized(lock) {
+        log?.takeIf { selfId in it.members() && peerId in it.members() }
+    }
 
     fun isMember(id: String): Boolean = synchronized(lock) { log?.members()?.contains(id) == true }
 
@@ -123,10 +137,8 @@ internal class GroupStore(
             if (log != null) throw CoreException(ErrorCode.BUSY, "group exists")
             if (loadError != null) throw CoreException(ErrorCode.IO, "group state unreadable")
             val created = GroupLog.create(identity)
+            saveLocked(created)
             log = created
-            name = ""
-            names[identity.id] = ""
-            saveLocked()
         }
     }
 
@@ -140,22 +152,28 @@ internal class GroupStore(
         }
     }
 
-    fun joinFrom(envelopes: List<JSONObject>, inviterId: String) {
+    fun checkJoin(switchConfirmed: Boolean) = synchronized(lock) {
+        requireArg(loadError == null, ErrorCode.IO, "group state unreadable")
+        val current = log ?: return@synchronized
+        requireArg(current.canSwitchFrom(selfId), ErrorCode.PAIR_GROUP)
+        requireArg(switchConfirmed || !current.needsSwitchConfirmation(selfId), ErrorCode.PAIR_SWITCH)
+    }
+
+    fun joinFrom(envelopes: List<JSONObject>, inviterId: String, switchConfirmed: Boolean = false) {
         synchronized(lock) {
-            requireArg(loadError == null, ErrorCode.IO, "group state unreadable")
+            checkJoin(switchConfirmed)
             val current = log
-            if (current != null) {
-                requireArg(selfId in current.members(), ErrorCode.FORBIDDEN, "removed from group")
-            }
-            val joined = if (current == null || current.eventCount() == 1) {
-                GroupLog.fromEnvelopes(envelopes)
-            } else {
-                current.merge(envelopes)
-            }
-            requireArg(selfId in joined.members(), ErrorCode.FORBIDDEN, "self missing")
-            requireArg(inviterId in joined.members(), ErrorCode.FORBIDDEN, "inviter missing")
-            saveLocked(joined)
+            val offered = GroupLog.fromEnvelopes(envelopes)
+            requireArg(offered.groupId !in retiredRoots, ErrorCode.PAIR_OLD_GROUP)
+            requireArg(selfId in offered.members() && inviterId in offered.members(), ErrorCode.FORBIDDEN)
+            val joined = if (current?.groupId == offered.groupId) current.merge(envelopes) else offered
+            requireArg(selfId in joined.members() && inviterId in joined.members(), ErrorCode.PAIR_OLD_GROUP)
+            val retired = if (current != null && current.groupId != joined.groupId) {
+                retiredRoots + current.groupId
+            } else retiredRoots
+            saveLocked(joined, retired)
             log = joined
+            retiredRoots = retired
         }
     }
 
@@ -179,8 +197,8 @@ internal class GroupStore(
             val peerNow = peerId in merged.members()
             if (envelopes.isNotEmpty()) {
                 if (selfWas && selfNow && peerNow || (selfWas && !selfNow)) {
+                    saveLocked(merged)
                     log = merged
-                    saveLocked()
                 }
             }
             return SyncMerge(merged, selfWas, selfNow, peerNow)
@@ -204,29 +222,26 @@ internal class GroupStore(
         synchronized(lock) {
             val current = log ?: throw CoreException(ErrorCode.FORBIDDEN, "no group")
             val changed = current.append(identity, op, who)
+            saveLocked(changed)
             log = changed
-            saveLocked()
             return changed
         }
     }
 
     fun envelopes(): List<JSONObject> {
-        synchronized(lock) {
-            val current = log ?: return emptyList()
-            val array = current.envelopes()
-            return (0 until array.length()).map { array.getJSONObject(it) }
-        }
+        return synchronized(lock) { log?.envelopeList().orEmpty() }
     }
 
     fun snapshotNames(): Map<String, String> = synchronized(lock) { LinkedHashMap(names) }
 
-    private fun saveLocked(current: GroupLog? = log) {
+    private fun saveLocked(current: GroupLog? = log, retired: Set<String> = retiredRoots) {
         if (current == null) return
         val nameObject = JSONObject()
         for ((key, value) in names) nameObject.put(key, value)
         AtomicFiles.writeJson(file, JSONObject()
             .put("group", current.groupId)
             .put("name", name)
+            .put("retired_roots", JSONArray(retired.sorted()))
             .put("events", current.envelopes())
             .put("names", nameObject))
     }
@@ -423,6 +438,10 @@ internal class PeerCache(private val file: File) {
     }
 }
 
+internal data class ShareGroup(val id: String, val includesLegacy: Boolean) {
+    fun includes(record: ShareRecord): Boolean = record.groupId == id || (record.groupId == null && includesLegacy)
+}
+
 internal class ShareRecord(
     val id: String,
     var uri: String,
@@ -432,9 +451,11 @@ internal class ShareRecord(
     var lastModified: Long,
     var state: String,
     var error: String,
+    val groupId: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
+        .put("group", groupId)
         .put("uri", uri)
         .put("name", name)
         .put("size", size)
@@ -456,9 +477,10 @@ internal class ShareRecord(
                 lastModified = obj.optLong("lastModified", 0),
                 state = obj.optString("state", "changed"),
                 error = obj.optString("error", ""),
+                groupId = if (obj.has("group")) obj.getString("group") else null,
             )
             if (!Crypto.isOpId(record.id) || !PathSafety.isValidFileName(record.name) ||
-                record.size < 0 || record.uri.isBlank()
+                record.size < 0 || record.uri.isBlank() || record.groupId?.let { !Crypto.isDeviceId(it) } == true
             ) null else record
         } catch (_: Exception) {
             null
@@ -481,10 +503,10 @@ internal class ShareStore(private val file: File) {
         }
     }
 
-    fun add(uri: String, name: String, size: Long, lastModified: Long, id: String): ShareRecord {
+    fun add(uri: String, name: String, size: Long, lastModified: Long, id: String, group: ShareGroup): ShareRecord {
         synchronized(lock) {
             records.values.firstOrNull {
-                it.uri == uri && it.name == name && it.state != "failed"
+                group.includes(it) && it.uri == uri && it.name == name && it.state != "failed"
             }?.let { return it }
             requireArg(Crypto.isOpId(id))
             requireArg(PathSafety.isValidFileName(name), ErrorCode.BAD_REQUEST, "unsafe name")
@@ -497,6 +519,7 @@ internal class ShareStore(private val file: File) {
                 lastModified = lastModified,
                 state = "preparing",
                 error = "",
+                groupId = group.id,
             )
             records[id] = record
             saveLocked()
@@ -506,6 +529,7 @@ internal class ShareStore(private val file: File) {
 
     fun update(record: ShareRecord) {
         synchronized(lock) {
+            if (record.id !in records) return
             records[record.id] = record
             saveLocked()
         }
@@ -519,12 +543,16 @@ internal class ShareStore(private val file: File) {
         }
     }
 
-    fun get(id: String): ShareRecord? = synchronized(lock) { records[id] }
+    fun get(id: String, group: ShareGroup): ShareRecord? = synchronized(lock) {
+        records[id]?.takeIf(group::includes)
+    }
 
-    fun all(): List<ShareRecord> = synchronized(lock) { records.values.toList() }
+    fun all(group: ShareGroup): List<ShareRecord> = synchronized(lock) {
+        records.values.filter(group::includes)
+    }
 
-    fun ready(): List<ShareRecord> = synchronized(lock) {
-        records.values.filter { it.state == "ready" && it.sha256.isNotEmpty() }
+    fun ready(group: ShareGroup): List<ShareRecord> = synchronized(lock) {
+        records.values.filter { group.includes(it) && it.state == "ready" && it.sha256.isNotEmpty() }
     }
 
     fun save() = synchronized(lock) { saveLocked() }

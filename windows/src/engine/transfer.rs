@@ -1229,9 +1229,6 @@ pub fn handle_get(
     _address: Option<std::net::SocketAddr>,
     stream: &mut ServerTlsStream,
 ) -> WireResult<()> {
-    if !authorized(inner, &peer.id) {
-        return Err(WireError::Forbidden);
-    }
     let id = request
         .get("id")
         .and_then(Value::as_str)
@@ -1247,10 +1244,16 @@ pub fn handle_get(
     if !is_lower_hex_64(expected_sha) {
         return Err(WireError::BadRequest);
     }
-    let record = {
-        let state = inner.lock_state();
-        state.shares.iter().find(|record| record.id == id).cloned()
-    };
+    let record =
+        {
+            let state = inner.lock_state();
+            if !state.group.as_ref().is_some_and(|group| {
+                group.is_member(inner.identity.id()) && group.is_member(&peer.id)
+            }) {
+                return Err(WireError::Forbidden);
+            }
+            state.group_shares().find(|record| record.id == id).cloned()
+        };
     let Some(mut record) = record else {
         return Err(WireError::NotFound);
     };

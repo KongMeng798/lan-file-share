@@ -54,13 +54,17 @@ internal class GroupLog private constructor(
     /** Members visible after applying revocations and taint rules. */
     fun members(): Set<String> = membership.members
 
+    fun canSwitchFrom(selfId: String): Boolean = selfId !in members() || members().size == 1
+
+    fun needsSwitchConfirmation(selfId: String): Boolean = canSwitchFrom(selfId) && eventCount() > 1
+
     fun revoked(): Set<String> = membership.revoked
 
     fun eventCount(): Int = eventsById.size
 
-    fun envelopes(): JSONArray = JSONArray().also { array ->
-        eventsById.values.sortedBy { it.id }.forEach { array.put(it.envelope()) }
-    }
+    fun envelopeList(): List<JSONObject> = eventsById.values.sortedBy { it.id }.map(GroupEvent::envelope)
+
+    fun envelopes(): JSONArray = JSONArray(envelopeList())
 
     fun append(
         identity: DeviceIdentity,

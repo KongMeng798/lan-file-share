@@ -148,9 +148,9 @@ class PersistenceTest {
         store.append(a, "add", spki(b))
         val originalRoot = store.groupId()
         val invitationGroup = other.append(b, "add", spki(a))
-        expectCode(ErrorCode.BAD_REQUEST) { store.joinFrom(envelopes(invitationGroup), b.id) }
+        expectCode(ErrorCode.PAIR_GROUP) { store.joinFrom(envelopes(invitationGroup), b.id, switchConfirmed = true) }
         store.append(a, "remove", b.id)
-        expectCode(ErrorCode.BAD_REQUEST) { store.joinFrom(envelopes(invitationGroup), b.id) }
+        expectCode(ErrorCode.PAIR_SWITCH) { store.joinFrom(envelopes(invitationGroup), b.id) }
         assertEquals(originalRoot, store.groupId())
         assertEquals(setOf(a.id), store.memberIds())
         assertTrue(store.isRevoked(b.id))
@@ -195,20 +195,48 @@ class PersistenceTest {
     }
 
     @Test
+    fun revokedDeviceCanJoinDifferentGroupButCannotReturnToStaleOldRoot() {
+        val self = SoftwareIdentity.create()
+        val formerInviter = SoftwareIdentity.create()
+        val nextInviter = SoftwareIdentity.create()
+        val path = File(dir(), "group.json")
+        val stale = GroupLog.create(formerInviter).append(formerInviter, "add", Crypto.b64u(self.spkiDer))
+        val removed = stale.append(formerInviter, "remove", self.id)
+        val offered = GroupLog.create(nextInviter).append(nextInviter, "add", Crypto.b64u(self.spkiDer))
+        AtomicFiles.writeJson(path, JSONObject().put("events", removed.envelopes()))
+        val store = GroupStore(path, self.id).also { it.load() }
+        val previous = path.readText()
+        expectCode(ErrorCode.PAIR_OLD_GROUP) {
+            store.joinFrom(stale.envelopeList(), formerInviter.id, switchConfirmed = true)
+        }
+        assertEquals(previous, path.readText())
+        store.joinFrom(offered.envelopeList(), nextInviter.id, switchConfirmed = true)
+        val reopened = GroupStore(path, self.id).also { it.load() }
+        assertEquals(offered.groupId, reopened.groupId())
+        reopened.append(nextInviter, "remove", self.id)
+        val switched = path.readText()
+        expectCode(ErrorCode.PAIR_OLD_GROUP) {
+            reopened.joinFrom(stale.envelopeList(), formerInviter.id, switchConfirmed = true)
+        }
+        assertEquals(switched, path.readText())
+    }
+
+    @Test
     fun shareAndReceiptStoresRoundTrip() {
         val directory = dir()
         val shareFile = File(directory, "shares.json")
         val shares = ShareStore(shareFile).also { it.load() }
         val id = Crypto.randomHex(16)
-        val record = shares.add("content://doc/1", "a.txt", 5, 1234, id)
+        val group = ShareGroup(Crypto.randomHex(32), true)
+        val record = shares.add("content://doc/1", "a.txt", 5, 1234, id, group)
         assertEquals("preparing", record.state)
         record.sha256 = "b".repeat(64)
         record.state = "ready"
         shares.update(record)
 
         val reloadedShares = ShareStore(shareFile).also { it.load() }
-        assertEquals(1, reloadedShares.ready().size)
-        val loaded = reloadedShares.get(id)!!
+        assertEquals(1, reloadedShares.ready(group).size)
+        val loaded = reloadedShares.get(id, group)!!
         assertEquals("a.txt", loaded.name)
         assertEquals(1234, loaded.lastModified)
         assertEquals("b".repeat(64), loaded.sha256)

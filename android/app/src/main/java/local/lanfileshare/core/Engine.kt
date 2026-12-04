@@ -98,7 +98,6 @@ class Engine internal constructor(private val env: CoreEnvironment) {
     @Volatile private var discovery: Discovery? = null
     @Volatile private var running = false
     @Volatile private var startupError = ""
-    @Volatile private var accessRevoked = false
     private var maintenance: Thread? = null
 
     fun start() {
@@ -180,6 +179,8 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         val selfActive = group == null || env.identity.id in members
         val result = JSONObject()
             .put("group", group != null)
+            .put("group_revoked", group != null && !selfActive)
+            .put("confirm_group_switch", group?.needsSwitchConfirmation(env.identity.id) == true)
             .put("name", settings.name)
             .put("directory", settings.receiveDir)
             .put("receiving", running && server?.isBound == true && selfActive)
@@ -216,7 +217,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
 
         val filesArray = JSONArray()
         if (selfActive) {
-            for (share in shareStore.all()) {
+            for (share in group?.let { shareStore.all(groupStore.shareGroup(it)) }.orEmpty()) {
                 filesArray.put(JSONObject()
                     .put("id", share.id)
                     .put("name", share.name)
@@ -273,7 +274,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
 
         val error = when {
             startupError.isNotEmpty() -> startupError
-            accessRevoked || (group != null && !selfActive) -> ErrorCode.FORBIDDEN
+            group != null && !selfActive -> ErrorCode.FORBIDDEN
             groupStore.loadError != null -> groupStore.loadError.orEmpty()
             else -> ""
         }
@@ -323,7 +324,6 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         }
         groupStore.create(env.identity)
         groupStore.storeName(env.identity.id, settings.name)
-        accessRevoked = false
         syncAll()
         return okResult()
     }
@@ -342,9 +342,8 @@ class Engine internal constructor(private val env: CoreEnvironment) {
     private fun commandJoin(args: JSONObject): JSONObject {
         val code = stringArg(args, "code")
         return groupStore.withPairing {
-            if (groupStore.loadError != null) throw CoreException(ErrorCode.IO, "group state unreadable")
-            val current = groupStore.group()
-            requireArg(current == null || (current.eventCount() == 1 && env.identity.id in current.members()), ErrorCode.PAIR_GROUP)
+            val switchConfirmed = args.opt("confirm_switch") == true
+            groupStore.checkJoin(switchConfirmed)
             val (target, response) = if (PairPin.valid(code)) {
                 joinPin(code)
             } else {
@@ -361,20 +360,16 @@ class Engine internal constructor(private val env: CoreEnvironment) {
             for (i in 0 until eventsArray.length()) {
                 events.add(eventsArray.getJSONObject(i))
             }
-            groupStore.joinFrom(events, target.id)
+            groupStore.joinFrom(events, target.id, switchConfirmed)
             invites.clear()
             val peerName = response.optString("name", "")
-            if (Settings.isValidName(peerName)) groupStore.storeName(target.id, peerName)
             val platform = response.optString("platform", "")
-            peerCache.markAuth(
-                target.id,
-                peerName,
-                if (platform == "windows" || platform == "android") platform else "",
-                target.host,
-                target.port,
-                env.clock(),
-            )
-            accessRevoked = false
+            try {
+                peerCache.markAuth(target.id, peerName, platform, target.host, target.port, env.clock())
+                groupStore.storeName(target.id, peerName)
+            } catch (e: Exception) {
+                CoreLog.w("lanfile.engine", "could not save paired device details", e)
+            }
             executor.execute { syncPeerBlocking(target.id) }
             okResult()
         }
@@ -412,12 +407,12 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         if (groupStore.group() == null) throw CoreException(ErrorCode.FORBIDDEN)
         if (peer == env.identity.id) throw CoreException(ErrorCode.FORBIDDEN)
         requireArg(groupStore.isMember(peer), ErrorCode.NOT_FOUND)
-        groupStore.append(env.identity, "remove", peer)
+        val updated = groupStore.append(env.identity, "remove", peer)
         peerCache.markOffline(peer)
         val routes = peerCache.entry(peer)?.routes(env.clock()).orEmpty()
         if (routes.isNotEmpty()) {
             executor.execute {
-                runCatching { client.sync(routes, peer, groupStore.envelopes(), settings.name, emptyList(), env.platform) }
+                runCatching { client.sync(routes, peer, updated.envelopeList(), settings.name, emptyList(), env.platform) }
             }
         }
         syncAll()
@@ -446,6 +441,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         requireArg(env.identity.id in current.members(), ErrorCode.FORBIDDEN, "removed from group")
         val paths = stringArray(args, "paths")
         requireArg(paths.isNotEmpty(), ErrorCode.BAD_REQUEST)
+        val scope = groupStore.shareGroup(current)
         val ids = JSONArray()
         var changed = false
         for (uri in paths) {
@@ -454,7 +450,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
             val document = runCatching { env.storage.describe(uri) }.getOrNull()
             if (document == null || !document.isFile || !PathSafety.isValidFileName(document.name)) {
                 val fallback = "file-$id"
-                val record = shareStore.add(uri, fallback, 0, 0, id)
+                val record = shareStore.add(uri, fallback, 0, 0, id, scope)
                 record.state = "failed"
                 record.error = if (document == null) ErrorCode.NOT_FOUND else ErrorCode.BAD_REQUEST
                 shareStore.update(record)
@@ -468,6 +464,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                 size = document.size ?: 0,
                 lastModified = document.lastModified ?: 0,
                 id = id,
+                group = scope,
             )
             ids.put(record.id)
             if (record.state == "preparing") {
@@ -543,9 +540,9 @@ class Engine internal constructor(private val env: CoreEnvironment) {
 
     private fun refreshShares() {
         executor.execute {
-            if (!groupStore.isMember(env.identity.id)) return@execute
+            val group = groupStore.group()?.takeIf { env.identity.id in it.members() } ?: return@execute
             var announce = false
-            for (record in shareStore.all()) {
+            for (record in shareStore.all(groupStore.shareGroup(group))) {
                 val document = runCatching { env.storage.describe(record.uri) }.getOrNull()
                 if (document == null || !document.isFile) {
                     // A failed share is only retried when the user shares the
@@ -650,9 +647,8 @@ class Engine internal constructor(private val env: CoreEnvironment) {
     }
 
     private fun syncPeerBlocking(id: String) {
-        if (!running || !groupStore.isMember(env.identity.id) ||
-            !groupStore.isMember(id) || id == env.identity.id
-        ) return
+        if (!running || id == env.identity.id) return
+        val group = groupStore.groupForPeer(id) ?: return
         if (!syncInFlight.add(id)) return
         try {
             val entry = peerCache.entry(id) ?: return
@@ -661,9 +657,9 @@ class Engine internal constructor(private val env: CoreEnvironment) {
             val response = client.sync(
                 routes = routes,
                 peerId = id,
-                events = groupStore.envelopes(),
+                events = group.envelopeList(),
                 name = settings.name,
-                files = shareStore.ready().map { it.toRemoteFile() },
+                files = shareStore.ready(groupStore.shareGroup(group)).map { it.toRemoteFile() },
                 platform = env.platform,
             )
             if (!response.optBoolean("ok", false)) return
@@ -675,11 +671,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                     parsed.add(events.getJSONObject(i))
                 }
                 val outcome = groupStore.mergeForSync(parsed, id)
-                if (!outcome.selfIsMember) {
-                    accessRevoked = true
-                    return
-                }
-                if (!outcome.peerIsMember) return
+                if (!outcome.selfIsMember || !outcome.peerIsMember) return
             }
             val name = response.optString("name", "")
             if (Settings.isValidName(name)) groupStore.storeName(id, name)

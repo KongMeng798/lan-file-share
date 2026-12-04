@@ -251,7 +251,9 @@ fun readableError(raw: String?): String {
         "offline" -> "设备离线"
         "pair_offline" -> "找不到配对设备。请连接同一局域网，并在对方设备上重新生成配对码。"
         "pair_rejected" -> "配对码错误或已失效，请让对方重新生成。"
-        "pair_group" -> "本机已有设备组，不能加入另一个设备组。"
+        "pair_group" -> "当前组仍有其他成员，无法切换到另一个设备组。"
+        "pair_switch" -> "设备组状态已变化，请重新提交并确认切换。"
+        "pair_old_group" -> "无法加入这个旧设备组，请使用另一个设备组的配对码。"
         "cancelled" -> "已取消"
         else -> null
     }

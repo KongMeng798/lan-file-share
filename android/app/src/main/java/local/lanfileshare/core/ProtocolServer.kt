@@ -220,18 +220,16 @@ internal class ProtocolServer(
                 }
             }
             "get" -> {
-                if (!authorized(session.peerId)) {
-                    session.reply(errorResult(ErrorCode.FORBIDDEN))
-                } else {
-                    handleGet(session, request)
-                }
+                val group = groupStore.groupForPeer(session.peerId)
+                    ?: throw CoreException(ErrorCode.FORBIDDEN)
+                handleGet(session, request, groupStore.shareGroup(group))
             }
             else -> session.reply(errorResult(ErrorCode.BAD_REQUEST))
         }
     }
 
     private fun authorized(peerId: String): Boolean =
-        groupStore.isMember(identity.id) && groupStore.isMember(peerId)
+        groupStore.groupForPeer(peerId) != null
 
     private fun handlePair(session: Session, request: JSONObject) {
         if (!allowPairAttempt(session.peerId)) {
@@ -284,26 +282,24 @@ internal class ProtocolServer(
         peerCache.setFiles(session.peerId, files)
 
         val fileArray = JSONArray()
-        shareStore.ready().forEach { fileArray.put(it.toRemoteFile().toJson()) }
+        shareStore.ready(groupStore.shareGroup(outcome.merged)).forEach { fileArray.put(it.toRemoteFile().toJson()) }
         val response = JSONObject()
             .put("ok", true)
-            .put("events", JSONArray().also { array ->
-                groupStore.envelopes().forEach { array.put(it) }
-            })
+            .put("events", outcome.merged.envelopes())
             .put("name", selfName())
             .put("files", fileArray)
             .put("platform", platform)
         session.reply(response)
     }
 
-    private fun handleGet(session: Session, request: JSONObject): Boolean {
+    private fun handleGet(session: Session, request: JSONObject, group: ShareGroup): Boolean {
         val id = strictString(request, "id")
         val sha = strictString(request, "sha256")
         val offset = strictLong(request, "offset")
         if (!Crypto.isOpId(id) || !Crypto.isSha256Hex(sha) || offset < 0) {
             throw CoreException(ErrorCode.BAD_REQUEST)
         }
-        val share = shareStore.get(id)
+        val share = shareStore.get(id, group)
             ?: throw CoreException(ErrorCode.NOT_FOUND)
         if (share.state != "ready") throw CoreException(ErrorCode.CHANGED)
         if (share.sha256 != sha) throw CoreException(ErrorCode.CHANGED)

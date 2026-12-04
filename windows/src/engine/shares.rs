@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::group::GroupStore;
 use super::state::FileEntry;
 use super::util::{
     file_name_of, is_lower_hex_32, is_lower_hex_64, read_json_file, validate_basename,
@@ -20,11 +21,22 @@ const BUFFER_SIZE: usize = 64 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareRecord {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group_id: Option<String>,
     pub path: String,
     pub name: String,
     pub size: u64,
     pub sha256: String,
     pub modified_ms: u64,
+}
+
+impl ShareRecord {
+    pub fn in_group(&self, group: Option<&GroupStore>) -> bool {
+        match &self.group_id {
+            Some(id) => group.is_some_and(|group| group.root_id() == id),
+            None => group.is_none_or(GroupStore::includes_legacy_shares),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +94,7 @@ pub fn upsert_share(
     path: &Path,
     snapshot: &FileSnapshot,
     new_id: String,
+    group: Option<&GroupStore>,
 ) -> Result<ShareRecord> {
     let canonical =
         fs::canonicalize(path).with_context(|| format!("无法读取 {}", path.display()))?;
@@ -90,18 +103,24 @@ pub fn upsert_share(
     }
     let name = file_name_of(&canonical)?;
     let path_text = canonical.to_string_lossy().into_owned();
+    if !is_lower_hex_32(&new_id) {
+        bail!("内部共享 ID 无效");
+    }
+    let group_id = group.map(|group| group.root_id().to_string());
     if let Some(record) = shares.iter_mut().find(|record| record.path == path_text) {
+        if !record.in_group(group) {
+            record.id = new_id;
+        }
+        record.group_id = group_id;
         record.name = name;
         record.size = snapshot.size;
         record.sha256 = snapshot.sha256.clone();
         record.modified_ms = snapshot.modified_ms;
         return Ok(record.clone());
     }
-    if !is_lower_hex_32(&new_id) {
-        bail!("内部共享 ID 无效");
-    }
     let record = ShareRecord {
         id: new_id,
+        group_id,
         path: path_text,
         name,
         size: snapshot.size,
@@ -211,7 +230,7 @@ mod tests {
         let snapshot = hash_file(&path).unwrap();
         assert_eq!(snapshot.size, 5);
         let mut shares = Vec::new();
-        let record = upsert_share(&mut shares, &path, &snapshot, "a".repeat(32)).unwrap();
+        let record = upsert_share(&mut shares, &path, &snapshot, "a".repeat(32), None).unwrap();
         assert!(is_available(&record));
         fs::write(&path, b"changed").unwrap();
         let mut record = record;

@@ -97,6 +97,8 @@ struct StoredGroup {
     version: u32,
     root: String,
     events: Vec<Envelope>,
+    #[serde(default)]
+    retired_roots: BTreeSet<String>,
 }
 
 /// Valid events only. Invalid or orphaned events are never persisted.
@@ -104,6 +106,7 @@ struct StoredGroup {
 pub struct GroupStore {
     root_id: String,
     events: BTreeMap<String, Event>,
+    retired_roots: BTreeSet<String>,
 }
 
 impl GroupStore {
@@ -123,6 +126,7 @@ impl GroupStore {
         Ok(Self {
             root_id,
             events: filter_events(events, &valid),
+            retired_roots: BTreeSet::new(),
         })
     }
 
@@ -134,10 +138,16 @@ impl GroupStore {
         if stored.version != 1 {
             bail!("设备组文件版本不受支持");
         }
-        let store = Self::from_envelopes(stored.events, true)?;
+        let mut store = Self::from_envelopes(stored.events, true)?;
         if store.root_id != stored.root {
             bail!("设备组文件根事件不一致");
         }
+        if stored.retired_roots.contains(&store.root_id)
+            || stored.retired_roots.iter().any(|id| !is_lower_hex_64(id))
+        {
+            bail!("旧设备组标识无效");
+        }
+        store.retired_roots = stored.retired_roots;
         Ok(Some(store))
     }
 
@@ -146,6 +156,7 @@ impl GroupStore {
             version: 1,
             root: self.root_id.clone(),
             events: self.envelopes(),
+            retired_roots: self.retired_roots.clone(),
         };
         write_json_file(&data_dir.join(GROUP_FILE), &stored)
     }
@@ -189,6 +200,7 @@ impl GroupStore {
         Ok(Self {
             root_id,
             events: filter_events(events, &valid),
+            retired_roots: BTreeSet::new(),
         })
     }
 
@@ -236,6 +248,33 @@ impl GroupStore {
 
     pub fn root_id(&self) -> &str {
         &self.root_id
+    }
+
+    pub fn can_switch_from(&self, id: &str) -> bool {
+        let members = self.members();
+        !members.contains(id) || members.len() == 1
+    }
+
+    pub fn needs_switch_confirmation(&self, id: &str) -> bool {
+        self.event_count() > 1 && self.can_switch_from(id)
+    }
+
+    pub fn includes_legacy_shares(&self) -> bool {
+        self.retired_roots.is_empty()
+    }
+
+    pub fn join_offer(&self, mut offered: Self) -> Result<Self> {
+        if self.retired_roots.contains(offered.root_id()) {
+            bail!("无法加入这个旧设备组，请使用另一个设备组的配对码");
+        }
+        if self.root_id == offered.root_id {
+            let mut merged = self.clone();
+            merged.merge(&offered.envelopes())?;
+            return Ok(merged);
+        }
+        offered.retired_roots.clone_from(&self.retired_roots);
+        offered.retired_roots.insert(self.root_id.clone());
+        Ok(offered)
     }
 
     pub fn event_count(&self) -> usize {

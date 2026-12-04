@@ -830,7 +830,7 @@ fn unauthorized_peer_cannot_sync_or_read_and_wrong_pin_fails() {
 }
 
 #[test]
-fn first_pairing_can_replace_a_group_with_only_its_root() {
+fn pairing_can_replace_a_solo_group_but_only_after_confirmation_if_it_has_history() {
     let a_dir = scratch_dir("pair-root-a");
     let b_dir = scratch_dir("pair-root-b");
     let c_dir = scratch_dir("pair-root-c");
@@ -862,13 +862,53 @@ fn first_pairing_can_replace_a_group_with_only_its_root() {
     assert_eq!(std::fs::read(&group_path).unwrap(), paired_group);
     assert!(snapshot(&c)["peers"].as_array().unwrap().is_empty());
 
+    assert!(
+        b.command(
+            "join",
+            json!({"code": encode_invitation(&c_invite), "confirm_switch": true})
+        )
+        .is_err()
+    );
+    let source = b_dir.join("old-share.txt");
+    std::fs::write(&source, b"old group only").unwrap();
+    b.command("share", json!({"paths":[source]})).unwrap();
     b.command("remove", json!({"peer": device_id(&a_dir)}))
         .unwrap();
     let group_with_revocation = std::fs::read(&group_path).unwrap();
     assert!(snapshot(&b)["peers"].as_array().unwrap().is_empty());
+    assert_eq!(snapshot(&b)["confirm_group_switch"], true);
     let rejected = b.command("join", json!({"code": encode_invitation(&c_invite)}));
     assert!(rejected.is_err());
+    let mut wrong_invite = c_invite.clone();
+    wrong_invite["token"] = json!("a".repeat(32));
+    assert!(
+        b.command(
+            "join",
+            json!({"code": encode_invitation(&wrong_invite), "confirm_switch": true})
+        )
+        .is_err()
+    );
     assert_eq!(std::fs::read(&group_path).unwrap(), group_with_revocation);
+    assert!(snapshot(&c)["peers"].as_array().unwrap().is_empty());
+
+    b.command(
+        "join",
+        json!({"code": encode_invitation(&c_invite), "confirm_switch": true}),
+    )
+    .unwrap();
+    assert_eq!(snapshot(&b)["peers"][0]["id"], device_id(&c_dir));
+    assert_eq!(snapshot(&c)["peers"][0]["id"], device_id(&b_dir));
+    assert_eq!(snapshot(&b)["confirm_group_switch"], false);
+    assert!(files(&snapshot(&b)).is_empty());
+    assert_eq!(std::fs::read(&source).unwrap(), b"old group only");
+    let persisted: Value = serde_json::from_slice(&std::fs::read(&group_path).unwrap()).unwrap();
+    let old: Value = serde_json::from_slice(&group_with_revocation).unwrap();
+    assert!(
+        persisted["retired_roots"]
+            .as_array()
+            .unwrap()
+            .contains(&old["root"])
+    );
 }
 
 #[test]

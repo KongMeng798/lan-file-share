@@ -1010,16 +1010,20 @@ fn paint_settings(app: &App, p: &Painter, page: &SettingsLayout) {
     p.text(fonts.section, page.mgmt_section, "组内成员", INK, TEXT_LEFT);
     p.fill_round_rect(page.mgmt_card, 12.0, SURFACE);
     p.stroke_round_rect(page.mgmt_card, 12.0, 1.0, CARD_BORDER);
-    if let Some(_empty) = page.empty {
+    if let Some(join) = page.join_group {
         p.text(
             fonts.body_s,
             Rect::new(
                 page.mgmt_card.x + 20.0,
                 page.mgmt_card.y + 18.0,
-                page.mgmt_card.w - 40.0,
+                page.mgmt_card.w - 188.0,
                 22.0,
             ),
-            "还没有其他设备",
+            if app.snap.group_revoked {
+                "本机已被移出旧设备组"
+            } else {
+                "当前设备组只有本机"
+            },
             INK,
             TEXT_LEFT,
         );
@@ -1028,12 +1032,26 @@ fn paint_settings(app: &App, p: &Painter, page: &SettingsLayout) {
             Rect::new(
                 page.mgmt_card.x + 20.0,
                 page.mgmt_card.y + 44.0,
-                page.mgmt_card.w - 40.0,
+                page.mgmt_card.w - 188.0,
                 20.0,
             ),
-            "在「添加设备」中生成配对码，或输入对方的配对码。",
+            if app.snap.group_revoked {
+                "可加入另一个设备组"
+            } else {
+                "可邀请设备，或加入现有设备组"
+            },
             INK_MUTED,
             TEXT_LEFT,
+        );
+        draw_button(
+            app,
+            p,
+            join,
+            "输入配对码",
+            false,
+            true,
+            app.hover == Some(super::layout::Hit::OpenJoin),
+            app.pressed == Some(super::layout::Hit::OpenJoin),
         );
     }
     for (index, slot) in page.peers.iter().enumerate() {

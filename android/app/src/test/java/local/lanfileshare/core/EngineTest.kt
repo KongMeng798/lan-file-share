@@ -40,7 +40,7 @@ class EngineTest {
         try {
             val initial = fixture.engine.snapshot()
             val allowed = setOf(
-                "group", "name", "directory", "receiving",
+                "group", "group_revoked", "confirm_group_switch", "name", "directory", "receiving",
                 "peers", "files", "transfers", "error",
             )
             assertTrue(allowed.containsAll(initial.keys().asSequence().toSet()))

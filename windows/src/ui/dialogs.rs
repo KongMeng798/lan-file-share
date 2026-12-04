@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MB_ICONWARNING, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+    MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
 };
 use windows_sys::core::GUID;
 
@@ -289,6 +289,22 @@ pub fn confirm_exit(hwnd: HWND, active: usize) -> bool {
         )
     };
     result == 6 // IDYES
+}
+
+pub fn confirm_group_switch(hwnd: HWND) -> bool {
+    let text = wide(
+        "配对成功后本机将切换到新组，旧组的共享会停止。本机文件和传输记录会保留。\n\n确定加入新组？",
+    );
+    let title = wide("切换设备组");
+    let choice = unsafe {
+        MessageBoxW(
+            hwnd,
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    choice == 6 // IDYES
 }
 
 /// 简单的错误提示，用于启动前无法绘制窗口的情况。

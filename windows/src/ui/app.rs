@@ -1388,10 +1388,18 @@ impl App {
         if !lan_file_share::is_pin(&code) {
             return;
         }
+        let confirm_switch = self.snap.confirm_group_switch;
+        if confirm_switch && !super::dialogs::confirm_group_switch(self.hwnd) {
+            return;
+        }
         self.join_text = code.clone();
         self.joining = true;
         self.join_error = None;
-        self.fire(CommandTag::Join, "join", json!({ "code": code }));
+        self.fire(
+            CommandTag::Join,
+            "join",
+            json!({ "code": code, "confirm_switch": confirm_switch }),
+        );
         self.refresh_layout();
         self.invalidate();
     }

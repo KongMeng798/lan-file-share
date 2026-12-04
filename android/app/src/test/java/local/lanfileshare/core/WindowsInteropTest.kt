@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -138,6 +139,66 @@ class WindowsInteropTest {
         } finally {
             android.stop()
         }
+    }
+
+    @Test(timeout = 90_000)
+    fun androidWithAnEmptyOldGroupJoinsWindowsAfterConfirmation() = withWindowsEngine { root, windows ->
+        windows.command("create")
+        val inbox = File(root, "switch-inbox").apply { check(mkdir()) }
+        windows.command("directory", JSONObject().put("path", inbox.path))
+        val invite = Invite.parse(windows.command("invite").getString("qr"))
+        val state = File(root, "old-android-state").apply { check(mkdir()) }
+        val identity = SoftwareIdentity.create()
+        val formerPeer = SoftwareIdentity.create()
+        val groupPath = File(state, "group.json")
+        val old = GroupLog.create(identity)
+            .append(identity, "add", Crypto.b64u(formerPeer.spkiDer))
+            .append(identity, "remove", formerPeer.id)
+        val expectedOldFile = JSONObject().put("group", old.groupId).put("events", old.envelopes()).toString()
+        groupPath.writeText(expectedOldFile)
+        val storage = TestStorage(File(root, "old-android-storage").apply { check(mkdir()) })
+        val payload = "kept on this device".toByteArray()
+        val legacyUri = storage.newSource("旧组共享.txt", payload)
+        val legacyFile = RemoteFile(Crypto.randomHex(16), "旧组共享.txt", payload.size.toLong(), Crypto.sha256Hex(payload))
+        File(state, "shares.json").writeText(JSONObject().put("shares", JSONArray().put(
+            ShareRecord(legacyFile.id, legacyUri, legacyFile.name, legacyFile.size, legacyFile.sha256,
+                0, "ready", "").toJson(),
+        )).toString())
+        val tree = storage.createReceiveTree()
+        val environment = CoreEnvironment(state, identity, storage, tcpPort = 0, discoveryEnabled = false)
+        val android = Engine(environment)
+        android.start()
+        try {
+            requireOk(android.command("directory", JSONObject().put("path", tree)))
+            assertTrue(android.snapshot().getBoolean("confirm_group_switch"))
+            assertTrue(entries(android.snapshot(), "peers").isEmpty())
+            assertEquals(legacyFile.id, entries(android.snapshot(), "files").single().getString("id"))
+            val args = JSONObject().put("code", invite.encode())
+            assertEquals(ErrorCode.PAIR_SWITCH, android.command("join", args).getString("error"))
+            assertFalse(android.command("join", JSONObject().put("confirm_switch", true)
+                .put("code", invite.copy(token = Crypto.b64u(ByteArray(32))).encode())).getBoolean("ok"))
+            assertEquals(expectedOldFile, groupPath.readText())
+            assertTrue(entries(windows.command("snapshot"), "peers").isEmpty())
+
+            requireOk(android.command("join", args.put("confirm_switch", true)))
+            assertEquals(invite.id, entries(android.snapshot(), "peers").single().getString("id"))
+            assertEquals(identity.id, entries(windows.command("snapshot"), "peers").single().getString("id"))
+            assertTrue(entries(android.snapshot(), "files").isEmpty())
+            val name = "配对后发送.txt"
+            val outbound = storage.newSource(name, payload)
+            requireOk(android.command("send", JSONObject().put("peer", invite.id).put("paths", JSONArray(listOf(outbound)))))
+            await("Android received the Windows save receipt") {
+                entries(android.snapshot(), "transfers").firstOrNull { it.optString("state") == "saved" }
+            }
+            assertArrayEquals(payload, File(inbox, name).readBytes())
+        } finally {
+            android.stop()
+        }
+        val reopened = Engine(environment).snapshot()
+        assertEquals(invite.id, entries(reopened, "peers").single().getString("id"))
+        assertEquals(tree, reopened.getString("directory"))
+        assertTrue(entries(reopened, "files").isEmpty())
+        assertEquals(1, entries(reopened, "transfers").size)
     }
 
     private fun withWindowsEngine(listenForPin: Boolean = false, run: (File, WindowsEngine) -> Unit) {

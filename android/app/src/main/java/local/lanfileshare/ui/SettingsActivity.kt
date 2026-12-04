@@ -213,7 +213,8 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
     override fun onSnapshot(snapshot: JSONObject) {
         snapshotCache = snapshot
         val key = "${snapshot.text("name")}|${snapshot.text("directory")}|" +
-            "${snapshot.flag("receiving")}|${snapshot.text("error")}|" +
+            "${snapshot.flag("receiving")}|${snapshot.text("error")}|${snapshot.flag("group")}|" +
+            "${snapshot.flag("group_revoked")}|" +
             "${BackgroundReceive.enabled(this)}|${ReceiveService.running}|${snapshot.optJSONArray("peers")}"
         if (key == renderKey) return
         renderKey = key
@@ -229,7 +230,7 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         directoryMeta.text = if (directory.isBlank()) "无需目录授权，可在传输记录中打开文件" else "直发和组内下载均保存到此目录"
         defaultDirectoryButton.visibility = if (directory.isBlank()) View.GONE else View.VISIBLE
         renderBackgroundStatus(snapshot)
-        renderDevices(snapshot.objects("peers"))
+        renderDevices(snapshot)
     }
 
     private fun renderBackgroundStatus(snapshot: JSONObject) {
@@ -293,11 +294,21 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         }
     }
 
-    private fun renderDevices(peers: List<JSONObject>) {
+    private fun renderDevices(snapshot: JSONObject) {
+        val peers = snapshot.objects("peers")
         deviceList.removeAllViews()
         if (peers.isEmpty()) {
-            deviceList.addView(text("还没有其他成员。使用右上角＋邀请设备。", 14f, color(R.color.ink_muted)).apply {
-                setPadding(0, dp(4), 0, dp(16))
+            val hint = when {
+                snapshot.flag("group_revoked") -> "本机已被移出旧设备组。"
+                snapshot.flag("group") -> "当前设备组只有本机。"
+                else -> "本机还没有加入设备组。"
+            }
+            deviceList.addView(text(hint, 14f, color(R.color.ink_muted)).apply {
+                setPadding(0, dp(4), 0, dp(8))
+            })
+            deviceList.addView(PillButton(this, "加入现有设备组", PillButton.Style.SECONDARY).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))
+                handleClick(this) { startActivity(Intent(this@SettingsActivity, JoinActivity::class.java)) }
             })
             return
         }

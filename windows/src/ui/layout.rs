@@ -207,8 +207,8 @@ pub struct SettingsLayout {
     pub recv_hint: Rect,
     pub mgmt_section: Rect,
     pub mgmt_card: Rect,
+    pub join_group: Option<Rect>,
     pub peers: Vec<SettingsPeerSlot>,
-    pub empty: Option<Rect>,
 }
 
 pub struct OnboardingLayout {
@@ -469,6 +469,9 @@ impl Layout {
                 if page.change_dir.contains(p) {
                     return Some(Hit::ChangeDir);
                 }
+                if page.join_group.is_some_and(|rect| rect.contains(p)) {
+                    return Some(Hit::OpenJoin);
+                }
                 for peer in &page.peers {
                     if peer.private_ip.contains(p) {
                         return Some(Hit::PrivatePeer(peer.id.clone()));
@@ -547,7 +550,10 @@ impl Layout {
                 .and_then(|t| t.rows.iter().find(|r| &r.id == id))
                 .and_then(|r| r.action),
             Hit::CreateGroup => self.onboarding().map(|o| o.create),
-            Hit::OpenJoin => self.onboarding().map(|o| o.join),
+            Hit::OpenJoin => self
+                .onboarding()
+                .map(|o| o.join)
+                .or_else(|| self.settings()?.join_group),
             Hit::RetryStartup => self.startup().and_then(|s| s.retry),
             Hit::QuitStartup => self.startup().and_then(|s| s.quit),
             Hit::ChangeDir => self.settings().map(|s| s.change_dir),
@@ -655,6 +661,9 @@ impl Layout {
                     out.push(Hit::SaveName);
                 }
                 out.push(Hit::ChangeDir);
+                if page.join_group.is_some() {
+                    out.push(Hit::OpenJoin);
+                }
                 for peer in &page.peers {
                     out.push(Hit::PrivatePeer(peer.id.clone()));
                     out.push(Hit::RemovePeer(peer.id.clone()));
@@ -1156,6 +1165,8 @@ impl App {
             y += 64.0;
         }
         let empty = peers.is_empty().then(|| Rect::new(x, peers_top, w, 80.0));
+        let join_group =
+            empty.map(|card| Rect::new(card.right() - 148.0, card.y + 22.0, 128.0, 36.0));
         let mgmt_card = Rect::new(
             x,
             peers_top,
@@ -1184,8 +1195,8 @@ impl App {
             recv_hint,
             mgmt_section,
             mgmt_card,
+            join_group,
             peers,
-            empty,
         })
     }
 

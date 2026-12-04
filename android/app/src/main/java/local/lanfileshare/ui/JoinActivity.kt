@@ -3,9 +3,8 @@ package local.lanfileshare.ui
 import android.content.Intent
 import android.os.Bundle
 import android.widget.LinearLayout
-import org.json.JSONObject
 
-class JoinActivity : BaseActivity(), AppState.Listener {
+class JoinActivity : BaseActivity() {
 
     companion object {
         const val EXTRA_CODE = "local.lanfileshare.extra.join_code"
@@ -47,23 +46,6 @@ class JoinActivity : BaseActivity(), AppState.Listener {
             intent.getStringExtra(EXTRA_CODE)?.let { panel.submitScannedCode(it) }
         } else {
             savedInstanceState.getString(EXTRA_CODE)?.let { panel.setCode(it) }
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        AppState.get(this).addListener(this)
-    }
-
-    override fun onStop() {
-        AppState.get(this).removeListener(this)
-        super.onStop()
-    }
-
-    override fun onSnapshot(snapshot: JSONObject) {
-        if (snapshot.flag("group")) {
-            setResult(RESULT_OK)
-            finish()
         }
     }
 

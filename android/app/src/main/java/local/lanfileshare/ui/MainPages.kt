@@ -1,5 +1,7 @@
 package local.lanfileshare.ui
 
+import android.content.Intent
+
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -162,7 +164,7 @@ abstract class MainPage(protected val main: MainActivity) {
 class DevicesPage(main: MainActivity) : MainPage(main) {
 
     override fun signatureOf(snapshot: JSONObject): String =
-        "${snapshot.flag("group")}|${snapshot.flag("receiving")}|${snapshot.optJSONArray("peers")}"
+        "${snapshot.flag("group")}|${snapshot.flag("receiving")}|${snapshot.flag("group_revoked")}|${snapshot.optJSONArray("peers")}"
 
     override fun rebuild(snapshot: JSONObject) {
         content.addView(addHero(Icon.GROUP, "组内共享", null, onClick = { main.switchTab(MainActivity.Tab.SHARED) }))
@@ -186,7 +188,15 @@ class DevicesPage(main: MainActivity) : MainPage(main) {
             offline.forEach { content.addView(deviceRow(it)) }
         }
         if (peers.isEmpty()) {
-            content.addView(main.emptyState("还没有已配对设备", "点击右上角＋，用一次性邀请添加设备"))
+            val revoked = snapshot.flag("group_revoked")
+            content.addView(main.emptyState(
+                if (revoked) "本机已被移出设备组" else "当前设备组只有本机",
+                if (revoked) "可使用另一个设备组的配对码" else "可邀请其他设备，或输入另一台设备的配对码",
+            ))
+            content.addView(PillButton(main, "输入配对码", PillButton.Style.SECONDARY).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, main.dp(48))
+                handleClick(this) { main.startActivity(Intent(main, JoinActivity::class.java)) }
+            })
         }
     }
 

@@ -63,6 +63,14 @@ pub(super) struct RuntimeState {
     pub receive_dir: PathBuf,
 }
 
+impl RuntimeState {
+    fn group_shares(&self) -> impl Iterator<Item = &shares::ShareRecord> {
+        self.shares
+            .iter()
+            .filter(|record| record.in_group(self.group.as_ref()))
+    }
+}
+
 pub(super) struct PendingInvite {
     pub digest: String,
     pub root_id: String,
@@ -241,7 +249,7 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Value {
-        let (name, group_joined, receive_dir, peers, files) = {
+        let (name, group_joined, group_revoked, confirm_group_switch, receive_dir, peers, files) = {
             let mut state = self.inner.lock_state();
             let members: BTreeSet<String> = state
                 .group
@@ -277,7 +285,7 @@ impl Engine {
                 peers.push(value);
             }
             let mut files = Vec::new();
-            for record in &state.shares {
+            for record in state.group_shares() {
                 files.push(json!({
                     "id": record.id,
                     "name": record.name,
@@ -311,6 +319,11 @@ impl Engine {
             (
                 state.name.clone(),
                 group_joined,
+                state.group.is_some() && !group_joined,
+                state
+                    .group
+                    .as_ref()
+                    .is_some_and(|group| group.needs_switch_confirmation(self.inner.identity.id())),
                 state.receive_dir.to_string_lossy().into_owned(),
                 peers,
                 files,
@@ -319,6 +332,8 @@ impl Engine {
         let transfers = self.inner.lock_tasks().snapshot();
         json!({
             "group": group_joined,
+            "group_revoked": group_revoked,
+            "confirm_group_switch": confirm_group_switch,
             "name": name,
             "directory": receive_dir,
             "receiving": group_joined && self.inner.receiving.load(Ordering::SeqCst),
@@ -332,7 +347,7 @@ impl Engine {
         match cmd {
             "create" => self.create(),
             "invite" => self.invite(),
-            "join" => self.join(&arg_str(&args, "code")?),
+            "join" => self.join(&arg_str(&args, "code")?, args["confirm_switch"] == true),
             "remove" => self.remove(&arg_str(&args, "peer")?),
             "peer_address" => {
                 self.peer_address(&arg_str(&args, "peer")?, &arg_str(&args, "address")?)
@@ -383,18 +398,28 @@ impl Engine {
         })
     }
 
-    fn join(&self, code: &str) -> Result<Value> {
+    fn check_join(&self, group: Option<&GroupStore>, confirmed: bool) -> Result<()> {
+        let Some(group) = group else {
+            return Ok(());
+        };
+        let id = self.inner.identity.id();
+        if !group.can_switch_from(id) {
+            bail!("当前组仍有其他成员，无法切换到另一个设备组");
+        }
+        if !confirmed && group.needs_switch_confirmation(id) {
+            bail!("设备组状态已变化，请重新提交并确认切换");
+        }
+        Ok(())
+    }
+
+    fn join(&self, code: &str, confirmed: bool) -> Result<Value> {
         let _pairing = self
             .inner
             .try_pairing()
             .map_err(|error| anyhow::anyhow!(wire_text(error, "无法加入设备组")))?;
         let name = {
             let state = self.inner.lock_state();
-            if state.group.as_ref().is_some_and(|group| {
-                group.event_count() != 1 || !group.is_member(self.inner.identity.id())
-            }) {
-                bail!("本机已有设备组，不能加入另一个设备组");
-            }
+            self.check_join(state.group.as_ref(), confirmed)?;
             state.name.clone()
         };
         let (inviter, address, response) = if pin::is_pin(code) {
@@ -415,11 +440,8 @@ impl Engine {
         }
         let group =
             GroupStore::from_envelopes(envelopes, true).context("邀请方返回的设备组未通过验证")?;
-        if !group.is_member(&inviter) {
-            bail!("邀请方不在返回的设备组中");
-        }
-        if !group.is_member(self.inner.identity.id()) {
-            bail!("邀请没有把本机加入设备组");
+        if !group.is_member(&inviter) || !group.is_member(self.inner.identity.id()) {
+            bail!("邀请未能验证双方的成员身份");
         }
         let inviter_name = response
             .get("name")
@@ -433,10 +455,16 @@ impl Engine {
             .map(str::to_string);
         {
             let mut state = self.inner.lock_state();
-            if state.group.as_ref().is_some_and(|group| {
-                group.event_count() != 1 || !group.is_member(self.inner.identity.id())
-            }) {
-                bail!("加入过程中本机设备组已变更");
+            self.check_join(state.group.as_ref(), confirmed)?;
+            let group = match &state.group {
+                Some(current) => current.join_offer(group)?,
+                None => group,
+            };
+            if !group.is_member(&inviter) {
+                bail!("邀请方不在返回的设备组中");
+            }
+            if !group.is_member(self.inner.identity.id()) {
+                bail!("邀请没有把本机加入设备组，请使用另一个设备组的配对码");
             }
             group.save(&self.inner.data_dir)?;
             state.group = Some(group);
@@ -449,10 +477,11 @@ impl Engine {
             peer.platform = platform;
             peer.addr = Some(address);
             peer.mark_authenticated();
-            state::save_peer_cache(&self.inner.data_dir, &state.peers)?;
+            if let Err(error) = state::save_peer_cache(&self.inner.data_dir, &state.peers) {
+                eprintln!("无法保存已配对设备的信息：{error:#}");
+            }
         }
         let inner = self.inner.clone();
-        *self.inner.lock_invite() = None;
         std::thread::spawn(move || {
             let _ = sync_peer(&inner, &inviter);
         });
@@ -640,6 +669,12 @@ impl Engine {
         if paths.is_empty() {
             bail!("没有选择文件");
         }
+        let group_id = self
+            .inner
+            .lock_state()
+            .group
+            .as_ref()
+            .map(|group| group.root_id().to_string());
         let mut prepared = Vec::new();
         for path in paths {
             let path = PathBuf::from(path);
@@ -652,6 +687,14 @@ impl Engine {
             prepared.push((canonical, snapshot));
         }
         let mut state = self.inner.lock_state();
+        let group = state.group.clone();
+        if group.as_ref().map(GroupStore::root_id) != group_id.as_deref()
+            || group
+                .as_ref()
+                .is_some_and(|group| !group.is_member(self.inner.identity.id()))
+        {
+            bail!("设备组已变化，请重新选择要共享的文件");
+        }
         for (path, snapshot) in prepared {
             if state.shares.len() >= state::MAX_FILES_PER_PEER
                 && !state
@@ -661,7 +704,13 @@ impl Engine {
             {
                 bail!("共享文件数量已达上限");
             }
-            shares::upsert_share(&mut state.shares, &path, &snapshot, util::random_hex(16)?)?;
+            shares::upsert_share(
+                &mut state.shares,
+                &path,
+                &snapshot,
+                util::random_hex(16)?,
+                group.as_ref(),
+            )?;
         }
         shares::save_shares(&self.inner.data_dir, &state.shares)?;
         Ok(json!({"ok": true}))
@@ -742,8 +791,7 @@ pub(super) fn sync_peer(inner: &Arc<Inner>, peer_id: &str) -> proto::WireResult<
         };
         let routes = inner.peer_routes(peer);
         let files = state
-            .shares
-            .iter()
+            .group_shares()
             .filter(|record| shares::is_available(record))
             .map(shares::entry_for)
             .collect::<Vec<_>>();

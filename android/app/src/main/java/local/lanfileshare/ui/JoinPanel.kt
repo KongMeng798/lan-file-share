@@ -165,11 +165,23 @@ class JoinPanel(
     }
 
     private fun join(code: String) {
+        if (AppState.get(activity).snapshot.flag("confirm_group_switch")) {
+            activity.confirm(
+                title = "切换设备组？",
+                message = "配对成功后本机将切换到新组，旧组的共享会停止。本机文件和传输记录会保留。",
+                positive = "加入新组",
+            ) { submit(code, confirmSwitch = true) }
+        } else {
+            submit(code, confirmSwitch = false)
+        }
+    }
+
+    private fun submit(code: String, confirmSwitch: Boolean) {
         busy = true
         hideError()
         updateButton()
         val state = AppState.get(activity)
-        state.command("join", JSONObject().put("code", code)) { error, _ ->
+        state.command("join", JSONObject().put("code", code).put("confirm_switch", confirmSwitch)) { error, _ ->
             busy = false
             updateButton()
             if (error != null) {

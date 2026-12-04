@@ -3,6 +3,9 @@ package local.lanfileshare.core
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 /** Small atomic-write helper for JSON state files. */
 internal object AtomicFiles {
@@ -11,17 +14,14 @@ internal object AtomicFiles {
     fun writeBytes(file: File, bytes: ByteArray) {
         file.parentFile?.mkdirs()
         val temp = File(file.parentFile, "${file.name}.tmp")
-        FileOutputStream(temp).use { stream ->
-            stream.write(bytes)
-            stream.flush()
-            runCatching { stream.fd.sync() }
-        }
-        if (!temp.renameTo(file)) {
-            file.delete()
-            if (!temp.renameTo(file)) {
-                temp.copyTo(file, overwrite = true)
-                temp.delete()
+        try {
+            FileOutputStream(temp).use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
             }
+            Files.move(temp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            temp.delete()
         }
     }
 

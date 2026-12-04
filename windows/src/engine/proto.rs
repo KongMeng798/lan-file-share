@@ -394,8 +394,7 @@ fn handle_sync(
             peer.update_files(files);
             let _ = super::state::save_peer_cache(&inner.data_dir, &state.peers);
             state
-                .shares
-                .iter()
+                .group_shares()
                 .filter(|record| shares::is_available(record))
                 .map(shares::entry_for)
                 .collect::<Vec<_>>()

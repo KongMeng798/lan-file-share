@@ -94,6 +94,7 @@ internal class TestNode(
             size = content.size.toLong(),
             lastModified = document.lastModified ?: 0,
             id = Crypto.randomHex(16),
+            group = shareGroup(),
         )
         record.size = content.size.toLong()
         record.sha256 = Crypto.sha256Hex(content)
@@ -104,7 +105,11 @@ internal class TestNode(
         return record
     }
 
-    fun readyFiles(): List<RemoteFile> = shareStore.ready().map { it.toRemoteFile() }
+    private fun shareGroup(): ShareGroup = groupStore.shareGroup(checkNotNull(groupStore.group()))
+
+    fun readyFiles(): List<RemoteFile> = groupStore.group()?.let {
+        shareStore.ready(groupStore.shareGroup(it)).map { it.toRemoteFile() }
+    }.orEmpty()
 
     fun markPeer(other: TestNode) {
         val now = System.currentTimeMillis()

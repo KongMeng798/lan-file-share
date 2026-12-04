@@ -178,6 +178,8 @@ impl Transfer {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub group: bool,
+    pub group_revoked: bool,
+    pub confirm_group_switch: bool,
     pub name: String,
     pub directory: String,
     pub receiving: bool,
@@ -196,6 +198,8 @@ impl Snapshot {
             return snapshot;
         };
         snapshot.group = get_bool(map, "group");
+        snapshot.group_revoked = get_bool(map, "group_revoked");
+        snapshot.confirm_group_switch = get_bool(map, "confirm_group_switch");
         snapshot.name = non_empty(get_str(map, "name"), "本机");
         snapshot.directory = get_str(map, "directory");
         snapshot.receiving = get_bool(map, "receiving");
