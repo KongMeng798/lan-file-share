@@ -1064,6 +1064,17 @@ fn paint_settings(app: &App, p: &Painter, page: &SettingsLayout) {
                 if online { ONLINE } else { INK_MUTED },
                 TEXT_LEFT,
             );
+            let hit = super::layout::Hit::PrivatePeer(slot.id.clone());
+            draw_button(
+                app,
+                p,
+                slot.private_ip,
+                "私网地址",
+                false,
+                true,
+                app.hover.as_ref() == Some(&hit),
+                app.pressed.as_ref() == Some(&hit),
+            );
             let hovered = app.hover == Some(super::layout::Hit::RemovePeer(slot.id.clone()));
             if hovered {
                 p.fill_round_rect(slot.remove, 8.0, ERROR_BG);
@@ -1219,6 +1230,43 @@ fn paint_modal(app: &App, p: &Painter) {
                 }
             } else if let Some(invite) = &modal.invite {
                 paint_invite(app, p, invite);
+            }
+        }
+        Some(Modal::PrivateIp) => {
+            if let Some(private) = &modal.private_ip {
+                let description = app.private_peer.as_ref().map_or_else(String::new, |peer| {
+                    format!("输入「{}」的 Tailscale IPv4 地址。留空可清除。", peer.name)
+                });
+                p.text(
+                    fonts.title,
+                    Rect::new(
+                        modal.card.x + 28.0,
+                        modal.card.y + 22.0,
+                        modal.card.w - 96.0,
+                        34.0,
+                    ),
+                    "私网地址",
+                    INK,
+                    TEXT_LEFT,
+                );
+                p.text(
+                    fonts.body_s,
+                    private.description,
+                    &description,
+                    INK_MUTED,
+                    TEXT_WRAP,
+                );
+                p.stroke_round_rect(private.edit.expanded(1.0), 8.0, 1.0, LINE);
+                draw_button(
+                    app,
+                    p,
+                    private.save,
+                    "保存",
+                    true,
+                    true,
+                    app.hover == Some(super::layout::Hit::PrivateSave),
+                    app.pressed == Some(super::layout::Hit::PrivateSave),
+                );
             }
         }
         Some(Modal::Remove) => {

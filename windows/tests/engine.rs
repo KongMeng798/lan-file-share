@@ -672,6 +672,48 @@ fn send_to_initially_offline_peer_fails_without_retry() {
 }
 
 #[test]
+fn private_address_is_local_and_bound_to_a_paired_identity() {
+    let a_dir = scratch_dir("private-a");
+    let b_dir = scratch_dir("private-b");
+    let b_port = free_port();
+    write_config(&b_dir, b_port, None, &[]);
+    let b = open(&b_dir);
+    let b_id = device_id(&b_dir);
+    write_config(&a_dir, 0, Some("127.0.0.1"), &[(b_id.clone(), b_port)]);
+    let a = open(&a_dir);
+    let a_id = device_id(&a_dir);
+    a.command("create", json!({})).unwrap();
+    let set = |address: &str| json!({"peer": b_id, "address": address});
+    assert!(a.command("peer_address", set("100.64.22.8")).is_err());
+    assert!(
+        a.command(
+            "peer_address",
+            json!({"peer": a_id, "address": "100.64.22.8"})
+        )
+        .is_err()
+    );
+    pair(&b, &invite(&a));
+    for invalid in [
+        "100.63.22.8",
+        "100.128.22.8",
+        "100.64.022.8",
+        "100.64.22.8:45167",
+    ] {
+        assert!(a.command("peer_address", set(invalid)).is_err());
+    }
+    a.command("peer_address", set(" 100.64.22.8 ")).unwrap();
+    assert_eq!(snapshot(&a)["peers"][0]["private_ip"], "100.64.22.8");
+    assert!(snapshot(&b)["peers"][0].get("private_ip").is_none());
+    let persisted = || -> Value {
+        serde_json::from_slice(&std::fs::read(a_dir.join("peers.json")).unwrap()).unwrap()
+    };
+    assert_eq!(persisted()["peers"][0]["private_ip"], "100.64.22.8");
+    a.command("peer_address", set("")).unwrap();
+    assert!(snapshot(&a)["peers"][0].get("private_ip").is_none());
+    assert!(persisted()["peers"][0].get("private_ip").is_none());
+}
+
+#[test]
 fn peer_removal_propagates_and_removed_device_loses_access() {
     let a_dir = scratch_dir("ra");
     let b_dir = scratch_dir("rb");

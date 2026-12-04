@@ -120,6 +120,26 @@ pub fn connect_pinned(
     connect_pinned_with_timeout(inner, peer_id, address, Duration::from_secs(5), IO_TIMEOUT)
 }
 
+/// Try alternate addresses only before an application request has been sent.
+pub fn connect_routes(
+    inner: &Inner,
+    peer_id: &str,
+    routes: super::PeerRoutes,
+) -> WireResult<ClientTlsStream> {
+    let mut failure = WireError::NotFound;
+    for (i, address) in routes.iter().copied().enumerate() {
+        if let Some(address) = address
+            && !routes[..i].contains(&Some(address))
+        {
+            match connect_pinned(inner, peer_id, address) {
+                Ok(stream) => return Ok(stream),
+                Err(error) => failure = error,
+            }
+        }
+    }
+    Err(failure)
+}
+
 pub fn connect_pinned_with_timeout(
     inner: &Inner,
     peer_id: &str,
@@ -405,7 +425,9 @@ fn handle_sync(
 }
 
 fn set_connection_address(peer: &mut super::state::PeerInfo, address: Option<SocketAddr>) {
-    if let Some(address) = address {
+    if let Some(address) = address
+        && peer.private_ip.is_none_or(|ip| address.ip() != ip)
+    {
         let port = peer
             .addr
             .map(|existing| existing.port())
@@ -551,6 +573,40 @@ mod tests {
         assert_eq!(parsed.port, 45167);
         assert_eq!(parsed.id, "a".repeat(64));
         assert!(Invitation::parse("LFS1.%%%").is_err());
+    }
+
+    #[test]
+    fn alternate_route_still_pins_the_same_device() {
+        let root = std::env::temp_dir().join(format!(
+            "lfs-route-{}",
+            super::super::util::random_hex(12).unwrap()
+        ));
+        let make = |label: &str| {
+            let dir = root.join(label);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("engine.json"),
+                r#"{"tcp_port":0,"discovery":false}"#,
+            )
+            .unwrap();
+            super::super::Engine::open(dir).unwrap()
+        };
+        let a = make("sender");
+        let wrong = make("wrong");
+        let correct = make("correct");
+        let route = |engine: &super::super::Engine| {
+            SocketAddr::from(([127, 0, 0, 1], engine.inner.tcp_port))
+        };
+        let requested_id = correct.inner.identity.id();
+        assert!(connect_routes(&a.inner, requested_id, [Some(route(&wrong)), None]).is_err());
+        let stream = connect_routes(
+            &a.inner,
+            requested_id,
+            [Some(route(&wrong)), Some(route(&correct))],
+        )
+        .unwrap();
+        assert_eq!(stream.sock.peer_addr().unwrap(), route(&correct));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -160,6 +160,44 @@ class EngineTest {
         }
     }
 
+    @Test
+    fun privateAddressIsLocalAndBoundToAPairedIdentity() {
+        val fixture = Fixture()
+        try {
+            val id = SoftwareIdentity.create()
+            val store = GroupStore(File(fixture.root, "group.json"), fixture.identity.id)
+            store.create(fixture.identity)
+            val engine = Engine(fixture.env)
+            fun set(address: String) = JSONObject().put("peer", id.id).put("address", address)
+            assertEquals(ErrorCode.FORBIDDEN, engine.command("peer_address", set("100.64.22.8")).getString("error"))
+            assertEquals(ErrorCode.FORBIDDEN, engine.command("peer_address", set("100.64.22.8")
+                .put("peer", fixture.identity.id)).getString("error"))
+            store.append(fixture.identity, "add", Crypto.b64u(id.spkiDer))
+            val paired = Engine(fixture.env)
+            fun address(engine: Engine) = engine.snapshot().getJSONArray("peers").getJSONObject(0).optString("private_ip")
+            for (invalid in listOf("100.63.22.8", "100.128.22.8", "100.64.022.8", "100.64.22.8:45167")) {
+                assertEquals(ErrorCode.PEER_ADDRESS, paired.command("peer_address", set(invalid)).getString("error"))
+            }
+            assertTrue(paired.command("peer_address", set(" 100.64.22.8 ")).getBoolean("ok"))
+            val reopened = Engine(fixture.env)
+            assertEquals("100.64.22.8", address(reopened))
+            assertTrue(reopened.command("peer_address", set("")).getBoolean("ok"))
+            assertEquals("", address(Engine(fixture.env)))
+        } finally {
+            fixture.root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recentDiscoveryTakesPriorityWithoutReplacingThePrivateAddress() {
+        val entry = PeerEntry(Crypto.randomHex(32), host = "192.168.0.8", port = 45167,
+            privateIp = "100.64.22.8", lastDiscovery = 10_000)
+        assertEquals(listOf("192.168.0.8", "100.64.22.8"), entry.routes(20_000).map { it.host })
+        assertEquals(listOf("100.64.22.8", "192.168.0.8"), entry.routes(26_000).map { it.host })
+        entry.host = entry.privateIp
+        assertEquals(1, entry.routes(27_000).size)
+    }
+
     @Test(timeout = 30_000)
     fun sharingAnUnreadableUriIsReportedPerFileWithoutCrashing() {
         val fixture = Fixture()

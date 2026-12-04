@@ -246,6 +246,7 @@ fun readableError(raw: String?): String {
         "directory_write" -> "接收目录无法写入，请在设置中更换目录"
         "directory_publish" -> "此目录无法完成保存，请在设置中更换目录"
         "bad_request" -> "请求无效"
+        "peer_address" -> "请输入对方的 Tailscale IPv4 地址"
         "busy" -> "设备忙碌，请稍后重试"
         "offline" -> "设备离线"
         "pair_offline" -> "找不到配对设备。请连接同一局域网，并在对方设备上重新生成配对码。"

@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,9 +18,8 @@ use serde_json::{Value, json};
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 
-use super::Inner;
 use super::proto::{
-    PeerCtx, ServerTlsStream, WireError, WireResult, connect_pinned, read_frame, write_frame,
+    PeerCtx, ServerTlsStream, WireError, WireResult, connect_routes, read_frame, write_frame,
 };
 use super::shares;
 use super::state::FileEntry;
@@ -31,6 +29,7 @@ use super::util::{
     available_space, file_name_of, is_lower_hex_32, is_lower_hex_64, move_no_replace, now_ms,
     random_hex, read_json_file, unique_destination, validate_basename, write_json_file,
 };
+use super::{Inner, PeerRoutes};
 
 const BUFFER_SIZE: usize = 64 * 1024;
 const MAX_TASKS: usize = 400;
@@ -347,16 +346,6 @@ fn temp_path(
     ))
 }
 
-fn peer_snapshot(
-    inner: &Inner,
-    peer_id: &str,
-) -> Option<(String, Option<std::net::SocketAddr>, bool)> {
-    let mut state = inner.lock_state();
-    let peer = state.peers.get_mut(peer_id)?;
-    let online = peer.refresh_online();
-    Some((peer.name.clone(), peer.addr, online))
-}
-
 fn authorized(inner: &Inner, peer_id: &str) -> bool {
     let state = inner.lock_state();
     state
@@ -374,21 +363,11 @@ pub fn start_send(inner: &Arc<Inner>, peer_id: &str, paths: &[String]) -> Result
     if peer_id == inner.identity.id() {
         bail!("不能发送给本机");
     }
-    let (device, address, _online) =
-        peer_snapshot(inner, peer_id).ok_or_else(|| anyhow::anyhow!("设备不在设备组内"))?;
-    let address = inner
-        .config
-        .peer_hints
-        .iter()
-        .find(|(id, _)| id == peer_id)
-        .map(|(_, address)| *address)
-        .or(address);
-    if !authorized(inner, peer_id) {
-        bail!("对方不是设备组成员");
-    }
-    if address.is_none() {
-        bail!("对方不在线，无法发送");
-    }
+    let device = match peer_target(inner, peer_id, None) {
+        Ok((_, device)) => device,
+        Err(TargetError::Forbidden) => bail!("对方不是设备组成员"),
+        Err(_) => bail!("对方不在线，无法发送"),
+    };
     let mut files = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for path in paths {
@@ -471,14 +450,13 @@ enum AttemptOutcome {
     Cancelled,
 }
 
-/// Resolves the peer through its current authenticated record. Configured
-/// hints win, then the latest address learned from discovery or sync.
+/// Resolves all connection hints for the same authenticated peer.
 /// Membership is re-checked on every resume attempt.
 fn peer_target(
     inner: &Inner,
     peer_id: &str,
     expected: Option<&FileEntry>,
-) -> Result<(SocketAddr, String), TargetError> {
+) -> Result<(PeerRoutes, String), TargetError> {
     let state = inner.lock_state();
     let Some(group) = state.group.as_ref() else {
         return Err(TargetError::Forbidden);
@@ -496,15 +474,11 @@ fn peer_target(
     {
         return Err(TargetError::Changed);
     }
-    let address = inner
-        .config
-        .peer_hints
-        .iter()
-        .find(|(id, _)| id == peer_id)
-        .map(|(_, address)| *address)
-        .or(peer.addr)
-        .ok_or(TargetError::Offline)?;
-    Ok((address, peer.name.clone()))
+    let routes = inner.peer_routes(peer);
+    if routes.iter().all(Option::is_none) {
+        return Err(TargetError::Offline);
+    }
+    Ok((routes, peer.name.clone()))
 }
 
 fn retry_delay(attempt: u32) -> Duration {
@@ -598,7 +572,7 @@ fn send_one(inner: &Arc<Inner>, peer_id: &str, path: &Path, name: &str, task: &A
                 return cancel_send(task);
             }
         }
-        let (address, device) = match peer_target(inner, peer_id, None) {
+        let (routes, device) = match peer_target(inner, peer_id, None) {
             Ok(target) => target,
             Err(TargetError::Forbidden) => {
                 return fail_task(task, "对方没有授权这次传输".to_string());
@@ -625,7 +599,7 @@ fn send_one(inner: &Arc<Inner>, peer_id: &str, path: &Path, name: &str, task: &A
         match send_attempt(
             inner,
             peer_id,
-            address,
+            routes,
             path,
             name,
             &snapshot,
@@ -650,7 +624,7 @@ fn send_one(inner: &Arc<Inner>, peer_id: &str, path: &Path, name: &str, task: &A
 fn send_attempt(
     inner: &Arc<Inner>,
     peer_id: &str,
-    address: SocketAddr,
+    routes: PeerRoutes,
     path: &Path,
     name: &str,
     snapshot: &shares::FileSnapshot,
@@ -658,7 +632,7 @@ fn send_attempt(
     task: &Arc<Mutex<Task>>,
     established: &mut bool,
 ) -> AttemptOutcome {
-    let mut stream = match connect_pinned(inner, peer_id, address) {
+    let mut stream = match connect_routes(inner, peer_id, routes) {
         Ok(stream) => stream,
         Err(WireError::Forbidden) => {
             return AttemptOutcome::Fatal("TLS 身份校验失败".to_string());
@@ -985,30 +959,25 @@ pub fn start_download(inner: &Arc<Inner>, peer_id: &str, file_id: &str) -> Resul
     if !authorized(inner, peer_id) {
         bail!("对方不是设备组成员");
     }
-    let (device, address, files) = {
-        let mut state = inner.lock_state();
+    let (device, routes, files) = {
+        let state = inner.lock_state();
         let peer = state
             .peers
-            .get_mut(peer_id)
+            .get(peer_id)
             .ok_or_else(|| anyhow::anyhow!("设备不在设备组内"))?;
-        let device = peer.name.clone();
-        let address = peer.addr;
-        (device, address, peer.files.clone())
+        (
+            peer.name.clone(),
+            inner.peer_routes(peer),
+            peer.files.clone(),
+        )
     };
-    let address = inner
-        .config
-        .peer_hints
-        .iter()
-        .find(|(id, _)| id == peer_id)
-        .map(|(_, address)| *address)
-        .or(address);
     let file = files
         .iter()
         .find(|file| file.id == file_id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("对方没有共享这个文件"))?;
     file.validate()?;
-    if address.is_none() {
+    if routes.iter().all(Option::is_none) {
         bail!("对方不在线，无法下载");
     }
     let key = download_key(peer_id, &file);
@@ -1065,7 +1034,7 @@ fn download_one(inner: &Arc<Inner>, peer_id: &str, file: &FileEntry, task: &Arc<
                 return cancel_download(task);
             }
         }
-        let (address, device) = match peer_target(inner, peer_id, Some(file)) {
+        let (routes, device) = match peer_target(inner, peer_id, Some(file)) {
             Ok(target) => target,
             Err(TargetError::Forbidden) => {
                 return fail_task(task, "对方没有授权这次下载".to_string());
@@ -1109,7 +1078,7 @@ fn download_one(inner: &Arc<Inner>, peer_id: &str, file: &FileEntry, task: &Arc<
         match download_attempt(
             inner,
             peer_id,
-            address,
+            routes,
             &temp,
             offset,
             file,
@@ -1133,14 +1102,14 @@ fn download_one(inner: &Arc<Inner>, peer_id: &str, file: &FileEntry, task: &Arc<
 fn download_attempt(
     inner: &Arc<Inner>,
     peer_id: &str,
-    address: SocketAddr,
+    routes: PeerRoutes,
     temp: &Path,
     offset: u64,
     file: &FileEntry,
     task: &Arc<Mutex<Task>>,
     established: &mut bool,
 ) -> AttemptOutcome {
-    let mut stream = match connect_pinned(inner, peer_id, address) {
+    let mut stream = match connect_routes(inner, peer_id, routes) {
         Ok(stream) => stream,
         Err(WireError::Forbidden) => {
             return AttemptOutcome::Fatal("TLS 身份校验失败".to_string());

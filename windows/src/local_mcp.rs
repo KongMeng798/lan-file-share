@@ -116,7 +116,20 @@ async fn dispatch(engine: &Engine, request: Request, approval: Arc<Mutex<()>>) -
     match request {
         Request::Devices => {
             let snapshot = engine.snapshot();
-            Ok(json!({"group": snapshot["group"], "devices": snapshot["peers"]}))
+            let devices: Vec<Value> = snapshot["peers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|peer| {
+                    let mut device =
+                        json!({"id": peer["id"], "name": peer["name"], "online": peer["online"]});
+                    if let Some(platform) = peer.get("platform") {
+                        device["platform"] = platform.clone();
+                    }
+                    device
+                })
+                .collect();
+            Ok(json!({"group": snapshot["group"], "devices": devices}))
         }
         Request::Status { transfer_ids } => {
             validate_ids(&transfer_ids)?;
@@ -157,7 +170,7 @@ async fn dispatch(engine: &Engine, request: Request, approval: Arc<Mutex<()>>) -
                 .context("设备不在设备组内，请先在应用中配对")?;
             ensure!(
                 peer["online"] == true,
-                "设备不在线，请打开对方应用并确认局域网互通"
+                "设备不在线，请打开对方应用并确认网络互通"
             );
             let name = visible(peer["name"].as_str().unwrap_or("未知设备"));
             let approval_signal = ApprovalSignal(Arc::new(AtomicBool::new(false)));

@@ -50,6 +50,7 @@ pub enum View {
 pub enum Modal {
     AddDevice,
     Remove,
+    PrivateIp,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,6 +122,8 @@ pub struct App {
     pub update_checking: bool,
     pub update_tag: Option<String>,
     pub remove_peer: Option<Peer>,
+    pub private_peer: Option<Peer>,
+    private_busy: bool,
     pub removing: bool,
 
     pub scroll_peers: f32,
@@ -197,6 +200,8 @@ impl App {
             update_checking: false,
             update_tag: None,
             remove_peer: None,
+            private_peer: None,
+            private_busy: false,
             removing: false,
             scroll_peers: 0.0,
             scroll_shared: 0.0,
@@ -448,6 +453,13 @@ impl App {
                 self.remove_peer = None;
             }
         }
+        if self
+            .private_peer
+            .as_ref()
+            .is_some_and(|p| self.snap.peer(&p.id).is_none())
+        {
+            self.close_modal();
+        }
         self.set_tray_tip(&format!("Lan File Share · {}", tray_text(&self.snap)));
         self.update_title();
         self.refresh_layout();
@@ -591,6 +603,18 @@ impl App {
                             ToastKind::Error,
                         );
                     }
+                }
+            }
+            CommandTag::PrivateIp => {
+                self.private_busy = false;
+                match outcome.result {
+                    Ok(_) => {
+                        if self.modal == Some(Modal::PrivateIp) {
+                            self.close_modal();
+                        }
+                        self.toast_now("私网地址已保存", ToastKind::Success);
+                    }
+                    Err(error) => self.toast_now(&error, ToastKind::Error),
                 }
             }
             CommandTag::Directory => match outcome.result {
@@ -847,6 +871,18 @@ impl App {
         } else {
             self.edits.hide(self.edits.join);
         }
+        if let Some(private) = self
+            .layout
+            .modal
+            .as_ref()
+            .and_then(|m| m.private_ip.as_ref())
+        {
+            let (x, y, w, h) = private.edit.px(self.dpi);
+            self.edits.place(self.edits.private_ip, x, y, w, h);
+            self.edits.show(self.edits.private_ip);
+        } else {
+            self.edits.hide(self.edits.private_ip);
+        }
     }
 
     pub fn apply_edit_font(&self) {
@@ -854,6 +890,7 @@ impl App {
             unsafe {
                 SendMessageW(self.edits.name, 0x0030, fonts.body as usize, 1);
                 SendMessageW(self.edits.join, 0x0030, fonts.body as usize, 1);
+                SendMessageW(self.edits.private_ip, 0x0030, fonts.body as usize, 1);
             }
         }
     }
@@ -972,7 +1009,10 @@ impl App {
             Some(Hit::ModalBackdrop) => None,
             other => other.clone(),
         };
-        if !matches!(hit, Some(Hit::NameEdit) | Some(Hit::JoinEdit)) {
+        if !matches!(
+            hit,
+            Some(Hit::NameEdit) | Some(Hit::JoinEdit) | Some(Hit::PrivateEdit)
+        ) {
             unsafe {
                 SetFocus(self.hwnd);
             }
@@ -1118,6 +1158,10 @@ impl App {
             self.edits.focus_name();
         } else if target == Hit::JoinEdit {
             self.edits.focus_join();
+        } else if target == Hit::PrivateEdit {
+            unsafe {
+                SetFocus(self.edits.private_ip);
+            }
         } else {
             unsafe {
                 SetFocus(self.hwnd);
@@ -1196,6 +1240,11 @@ impl App {
                 self.edits.focus_name();
             }
             Hit::RemovePeer(id) => self.open_remove_modal(&id),
+            Hit::PrivatePeer(id) => self.open_private_ip(&id),
+            Hit::PrivateEdit => unsafe {
+                SetFocus(self.edits.private_ip);
+            },
+            Hit::PrivateSave => self.save_private_ip(),
             Hit::ModalClose | Hit::JoinCancel | Hit::RemoveCancel | Hit::ModalBackdrop => {
                 self.close_modal()
             }
@@ -1347,6 +1396,39 @@ impl App {
         self.invalidate();
     }
 
+    fn open_private_ip(&mut self, id: &str) {
+        if self.private_busy || self.edits.private_ip.is_null() {
+            return;
+        }
+        let Some(peer) = self.snap.peer(id).cloned() else {
+            return;
+        };
+        win32::set_text(self.edits.private_ip, &peer.private_ip);
+        self.private_peer = Some(peer);
+        self.modal = Some(Modal::PrivateIp);
+        self.focus = Some(Hit::PrivateEdit);
+        self.refresh_layout();
+        unsafe {
+            SetFocus(self.edits.private_ip);
+        }
+        self.invalidate();
+    }
+
+    fn save_private_ip(&mut self) {
+        if self.private_busy {
+            return;
+        }
+        let Some(peer) = &self.private_peer else {
+            return;
+        };
+        let address = win32::get_text(self.edits.private_ip);
+        self.private_busy = self.fire(
+            CommandTag::PrivateIp,
+            "peer_address",
+            json!({"peer":peer.id,"address":address}),
+        );
+    }
+
     pub fn open_remove_modal(&mut self, peer_id: &str) {
         let Some(peer) = self.snap.peer(peer_id).cloned() else {
             return;
@@ -1386,6 +1468,7 @@ impl App {
         self.add_tab = AddTab::Invite;
         self.join_error = None;
         self.remove_peer = None;
+        self.private_peer = None;
         self.focus = None;
         self.pressed = None;
         unsafe {
@@ -1652,20 +1735,22 @@ impl App {
             self.commit_name();
         } else if role == edits::ROLE_JOIN {
             self.submit_join();
+        } else if role == edits::ROLE_PRIVATE {
+            self.save_private_ip();
         }
     }
 
     pub fn on_edit_tab(&mut self, role: usize, shift: bool) {
-        self.focus = Some(if role == edits::ROLE_NAME {
-            Hit::NameEdit
-        } else {
-            Hit::JoinEdit
+        self.focus = Some(match role {
+            edits::ROLE_NAME => Hit::NameEdit,
+            edits::ROLE_PRIVATE => Hit::PrivateEdit,
+            _ => Hit::JoinEdit,
         });
         self.cycle_focus(shift);
     }
 
     pub fn on_edit_escape(&mut self, role: usize) {
-        if role == edits::ROLE_JOIN {
+        if matches!(role, edits::ROLE_JOIN | edits::ROLE_PRIVATE) {
             self.close_modal();
         } else if role == edits::ROLE_NAME {
             self.syncing_text = true;

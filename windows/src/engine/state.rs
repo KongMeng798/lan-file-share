@@ -1,7 +1,7 @@
 //! UI-facing cached peer state and small persisted settings files.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,14 @@ const PEERS_FILE: &str = "peers.json";
 pub const MAX_FILES_PER_PEER: usize = 512;
 const SETTINGS_FILE: &str = "settings.json";
 pub const ONLINE_WINDOW: Duration = Duration::from_secs(15);
+
+// Tailscale assigns IPv4 addresses from 100.64.0.0/10. An address is only
+// a connection hint; the peer must still authenticate as the chosen member.
+pub fn parse_private_ip(value: &str) -> Option<Ipv4Addr> {
+    let ip: Ipv4Addr = value.parse().ok()?;
+    let [a, b, _, _] = ip.octets();
+    (a == 100 && (64..=127).contains(&b)).then_some(ip)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileEntry {
@@ -74,6 +82,7 @@ pub struct PeerInfo {
     pub platform: Option<String>,
     pub files: Vec<FileEntry>,
     pub addr: Option<SocketAddr>,
+    pub private_ip: Option<Ipv4Addr>,
     pub online: bool,
     pub last_auth: Option<Instant>,
     pub last_auth_ms: u64,
@@ -92,6 +101,7 @@ impl PeerInfo {
             platform: None,
             files: Vec::new(),
             addr: None,
+            private_ip: None,
             online: false,
             last_auth: None,
             last_auth_ms: 0,
@@ -140,6 +150,8 @@ struct StoredPeer {
     files: Vec<FileEntry>,
     #[serde(default)]
     addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +185,7 @@ pub fn load_peer_cache(data_dir: &Path) -> Result<BTreeMap<String, PeerInfo>> {
             .filter(|file| file.validate().is_ok())
             .collect();
         peer.addr = stored.addr.and_then(|value| value.parse().ok());
+        peer.private_ip = stored.private_ip.as_deref().and_then(parse_private_ip);
         peers.insert(stored.id, peer);
     }
     Ok(peers)
@@ -189,6 +202,7 @@ pub fn save_peer_cache(data_dir: &Path, peers: &BTreeMap<String, PeerInfo>) -> R
                 platform: peer.platform.clone(),
                 files: peer.files.clone(),
                 addr: peer.addr.map(|address| address.to_string()),
+                private_ip: peer.private_ip.map(|ip| ip.to_string()),
             })
             .collect(),
     };

@@ -62,6 +62,7 @@ internal class Wire(input: InputStream, output: OutputStream) {
     private fun decodeUtf8Strict(bytes: ByteArray): String = JsonText.decodeStrict(bytes)
 
     companion object {
+        const val DEFAULT_TCP_PORT = 45167
         const val MAX_FRAME = 1 shl 20
         const val BUFFER_SIZE = 64 * 1024
 

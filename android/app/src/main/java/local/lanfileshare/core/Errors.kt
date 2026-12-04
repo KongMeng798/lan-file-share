@@ -13,6 +13,7 @@ internal object ErrorCode {
     const val BUSY = "busy"
 
     /** Local UI states, never sent as a protocol error. */
+    const val PEER_ADDRESS = "peer_address"
     const val OFFLINE = "offline"
     const val CANCELLED = "cancelled"
     const val PAIR_OFFLINE = "pair_offline"

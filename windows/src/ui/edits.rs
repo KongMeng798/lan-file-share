@@ -21,6 +21,7 @@ use super::{WM_APP_EDIT_ENTER, WM_APP_EDIT_ESCAPE, WM_APP_EDIT_TAB};
 
 pub const ROLE_NAME: usize = 1;
 pub const ROLE_JOIN: usize = 2;
+pub const ROLE_PRIVATE: usize = 3;
 
 const ID_NAME: i32 = 101;
 const ID_JOIN: i32 = 102;
@@ -42,6 +43,7 @@ struct EditCtx {
 pub struct Edits {
     pub name: HWND,
     pub join: HWND,
+    pub private_ip: HWND,
 }
 
 impl Edits {
@@ -105,7 +107,38 @@ impl Edits {
             cue(join, "输入 6 位数字");
         }
 
-        Self { name, join }
+        let private_ip = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            empty.as_ptr(),
+            0x4000_0000 | 0x0200_0000,
+            0,
+            0,
+            0,
+            0,
+            parent,
+            103usize as *mut c_void,
+            instance,
+            std::ptr::null(),
+        );
+        if !private_ip.is_null() {
+            let original = SetWindowLongPtrW(private_ip, GWLP_WNDPROC, edit_proc as usize as isize);
+            let ctx = Box::into_raw(Box::new(EditCtx {
+                original,
+                role: ROLE_PRIVATE,
+                parent,
+            }));
+            SetWindowLongPtrW(private_ip, GWLP_USERDATA, ctx as isize);
+            SendMessageW(private_ip, WM_SETFONT, font as usize, 1);
+            SendMessageW(private_ip, EM_SETLIMITTEXT, 32, 0);
+            set_margins(private_ip);
+            cue(private_ip, "例如：100.64.12.34");
+        }
+        Self {
+            name,
+            join,
+            private_ip,
+        }
     }
 
     pub fn name_text(&self) -> String {

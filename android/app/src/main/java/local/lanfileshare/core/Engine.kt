@@ -15,7 +15,7 @@ internal class CoreEnvironment(
     val identity: DeviceIdentity,
     val storage: FileStorage,
     val platform: String = "android",
-    val tcpPort: Int = 45167,
+    val tcpPort: Int = Wire.DEFAULT_TCP_PORT,
     val discoveryPort: Int = 45166,
     val discoveryEnabled: Boolean = true,
     val clock: () -> Long = System::currentTimeMillis,
@@ -31,7 +31,7 @@ internal object AndroidPlatform {
             identity = identity,
             storage = AndroidFileStorage(context),
             platform = "android",
-            tcpPort = intSetting("LANFILE_PORT", 45167),
+            tcpPort = intSetting("LANFILE_PORT", Wire.DEFAULT_TCP_PORT),
             discoveryPort = intSetting("LANFILE_DISCOVERY_PORT", 45166),
             discoveryEnabled = !boolSetting("LANFILE_DISABLE_DISCOVERY"),
         )
@@ -206,6 +206,9 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                     .put("name", peer.name)
                     .put("online", peer.online)
                 if (peer.platform.isNotEmpty()) item.put("platform", peer.platform)
+                peerCache.entry(peer.id)?.privateIp?.takeIf { it.isNotEmpty() }?.let {
+                    item.put("private_ip", it)
+                }
                 peerArray.put(item)
             }
         }
@@ -294,6 +297,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                 "invite" -> commandInvite()
                 "join" -> commandJoin(args)
                 "remove" -> commandRemove(args)
+                "peer_address" -> commandPeerAddress(args)
                 "rename" -> commandRename(args)
                 "directory" -> commandDirectory(args)
                 "send" -> commandSend(args)
@@ -390,6 +394,18 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         throw CoreException(if (rejected) ErrorCode.PAIR_REJECTED else ErrorCode.PAIR_OFFLINE)
     }
 
+    private fun commandPeerAddress(args: JSONObject): JSONObject {
+        val id = stringArg(args, "peer")
+        val address = stringArg(args, "address").trim()
+        requireArg(address.isEmpty() || isPrivatePeerIp(address), ErrorCode.PEER_ADDRESS)
+        val members = groupStore.group()?.members().orEmpty()
+        requireArg(id != env.identity.id && id in members && env.identity.id in members, ErrorCode.FORBIDDEN)
+        peerCache.setPrivateIp(id, address)
+        lastSyncAttempt.remove(id)
+        if (running) maybeSync(id)
+        return okResult()
+    }
+
     private fun commandRemove(args: JSONObject): JSONObject {
         val peer = stringArg(args, "peer")
         requireArg(Crypto.isDeviceId(peer), ErrorCode.BAD_REQUEST)
@@ -398,6 +414,12 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         requireArg(groupStore.isMember(peer), ErrorCode.NOT_FOUND)
         groupStore.append(env.identity, "remove", peer)
         peerCache.markOffline(peer)
+        val routes = peerCache.entry(peer)?.routes(env.clock()).orEmpty()
+        if (routes.isNotEmpty()) {
+            executor.execute {
+                runCatching { client.sync(routes, peer, groupStore.envelopes(), settings.name, emptyList(), env.platform) }
+            }
+        }
         syncAll()
         return okResult()
     }
@@ -476,9 +498,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         requireArg(env.identity.id in group.members(), ErrorCode.FORBIDDEN, "removed from group")
         requireArg(peer != env.identity.id && groupStore.isMember(peer), ErrorCode.FORBIDDEN)
         val entry = peerCache.entry(peer) ?: throw CoreException(ErrorCode.OFFLINE)
-        if (entry.host.isBlank() || entry.port !in 1..65535 ||
-            !peerCache.online(peer, env.clock())
-        ) {
+        if (entry.routes(env.clock()).isEmpty() || !peerCache.online(peer, env.clock())) {
             throw CoreException(ErrorCode.OFFLINE)
         }
         val paths = stringArray(args, "paths")
@@ -503,7 +523,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         requireArg(peer != env.identity.id && groupStore.isMember(peer), ErrorCode.FORBIDDEN)
         env.storage.checkReceiveDir(settings.receiveDir)
         val entry = peerCache.entry(peer) ?: throw CoreException(ErrorCode.OFFLINE)
-        if (!peerCache.online(peer, env.clock()) || entry.host.isBlank()) {
+        if (!peerCache.online(peer, env.clock()) || entry.routes(env.clock()).isEmpty()) {
             throw CoreException(ErrorCode.OFFLINE)
         }
         val file = entry.files.firstOrNull { it.id == id } ?: throw CoreException(ErrorCode.NOT_FOUND)
@@ -636,10 +656,10 @@ class Engine internal constructor(private val env: CoreEnvironment) {
         if (!syncInFlight.add(id)) return
         try {
             val entry = peerCache.entry(id) ?: return
-            if (entry.host.isBlank() || entry.port !in 1..65535) return
+            val routes = entry.routes(env.clock())
+            if (routes.isEmpty()) return
             val response = client.sync(
-                host = entry.host,
-                port = entry.port,
+                routes = routes,
                 peerId = id,
                 events = groupStore.envelopes(),
                 name = settings.name,
@@ -668,8 +688,8 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                 id,
                 name,
                 if (platformValue == "windows" || platformValue == "android") platformValue else "",
-                entry.host,
-                entry.port,
+                null,
+                null,
                 env.clock(),
             )
             val files = ArrayList<RemoteFile>()

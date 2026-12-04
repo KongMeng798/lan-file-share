@@ -25,6 +25,7 @@ pub enum CommandTag {
     },
     Rename,
     Directory,
+    PrivateIp,
     CheckUpdate,
     Send {
         count: usize,

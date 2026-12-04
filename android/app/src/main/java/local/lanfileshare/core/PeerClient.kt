@@ -35,6 +35,19 @@ internal class PeerClient(private val identity: DeviceIdentity) {
         }
     }
 
+    // Fall back only before writing any application request or file bytes.
+    fun open(routes: List<PeerEndpoint>, peerId: String): SSLSocket {
+        var failure: Exception = CoreException(ErrorCode.NOT_FOUND)
+        for ((host, port) in routes) {
+            try {
+                return open(host, port, peerId)
+            } catch (e: Exception) {
+                failure = e
+            }
+        }
+        throw failure
+    }
+
     fun request(
         host: String,
         port: Int,
@@ -73,6 +86,15 @@ internal class PeerClient(private val identity: DeviceIdentity) {
         name: String,
         files: List<RemoteFile>,
         platform: String,
+    ): JSONObject = sync(listOf(PeerEndpoint(host, port)), peerId, events, name, files, platform)
+
+    fun sync(
+        routes: List<PeerEndpoint>,
+        peerId: String,
+        events: List<JSONObject>,
+        name: String,
+        files: List<RemoteFile>,
+        platform: String,
     ): JSONObject {
         val fileArray = org.json.JSONArray()
         files.forEach { fileArray.put(it.toJson()) }
@@ -84,7 +106,11 @@ internal class PeerClient(private val identity: DeviceIdentity) {
             .put("name", name)
             .put("files", fileArray)
             .put("platform", platform)
-        return request(host, port, peerId, request)
+        return open(routes, peerId).use { socket ->
+            val wire = Wire(socket.inputStream, socket.outputStream)
+            wire.writeJson(request)
+            wire.readJson()
+        }
     }
 
     companion object {

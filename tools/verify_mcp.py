@@ -207,12 +207,18 @@ def main():
         (state / "engine.json").write_text(json.dumps({
             "peer_hints": [{"id": peer_id, "host": "127.0.0.1", "port": recipient_port}],
         }), encoding="utf-8")
+        fixture, prepare = host(sender_env, state)
+        prepare("peer_address", peer=peer_id, address="100.64.22.8")
+        assert prepare("snapshot")["peers"][0]["private_ip"] == "100.64.22.8"
+        fixture.stdin.close()
+        assert fixture.wait(timeout=10) == 0
         gui = child(stack, app, sender_env, stdio=False)
 
         def online():
             result = mcp.tool("list_devices")
-            return any(device["id"] == peer_id and device["online"] for device in
-                       result.get("structuredContent", {}).get("devices", []))
+            devices = result.get("structuredContent", {}).get("devices", [])
+            assert all(set(device) <= {"id", "name", "online", "platform"} for device in devices), devices
+            return any(device["id"] == peer_id and device["online"] for device in devices)
 
         wait(online)
         assert gui.poll() is None

@@ -394,8 +394,8 @@ internal class TransferManager(
         var attempt = 0
         var canWait = allowWait
         while (running && task.id !in cancelled) {
-            val peer = peerCache.entry(task.peerId)
-            if (peer == null || peer.host.isBlank() || peer.port !in 1..65535) {
+            val routes = peerCache.entry(task.peerId)?.routes(clock()).orEmpty()
+            if (routes.isEmpty()) {
                 if (!canWait) {
                     fail(task, ErrorCode.OFFLINE)
                     return
@@ -412,7 +412,7 @@ internal class TransferManager(
                     fail(task, e.toErrorCode())
                     return
                 }
-                socket = client.open(peer.host, peer.port, task.peerId)
+                socket = client.open(routes, task.peerId)
                 activeSockets[task.id] = socket
                 socket.soTimeout = PeerClient.DATA_TIMEOUT
                 val wire = Wire(socket.inputStream, socket.outputStream)
@@ -518,8 +518,8 @@ internal class TransferManager(
         val key = taskKey(task.peerId, file)
         val temp = downloadTemp(key)
         while (running && task.id !in cancelled) {
-            val peer = peerCache.entry(task.peerId)
-            if (peer == null || peer.host.isBlank() || peer.port !in 1..65535) {
+            val routes = peerCache.entry(task.peerId)?.routes(clock()).orEmpty()
+            if (routes.isEmpty()) {
                 if (!canWait) {
                     fail(task, ErrorCode.OFFLINE)
                     return
@@ -539,7 +539,7 @@ internal class TransferManager(
             try {
                 if (temp.isFile && temp.length() > file.size) temp.delete()
                 val offset = if (temp.isFile) temp.length() else 0L
-                socket = client.open(peer.host, peer.port, task.peerId)
+                socket = client.open(routes, task.peerId)
                 activeSockets[task.id] = socket
                 socket.soTimeout = PeerClient.DATA_TIMEOUT
                 val wire = Wire(socket.inputStream, socket.outputStream)

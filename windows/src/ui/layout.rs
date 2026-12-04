@@ -27,6 +27,9 @@ pub enum Hit {
     SaveName,
     NameEdit,
     RemovePeer(String),
+    PrivatePeer(String),
+    PrivateEdit,
+    PrivateSave,
     ModalClose,
     ModalBackdrop,
     TabInvite,
@@ -126,6 +129,7 @@ pub struct SettingsPeerSlot {
     pub name: Rect,
     pub status: Rect,
     pub remove: Rect,
+    pub private_ip: Rect,
 }
 
 pub struct DirectLayout {
@@ -236,6 +240,12 @@ pub enum PageLayout {
     Settings(SettingsLayout),
 }
 
+pub struct PrivateLayout {
+    pub description: Rect,
+    pub edit: Rect,
+    pub save: Rect,
+}
+
 pub struct ModalLayout {
     pub card: Rect,
     pub close: Rect,
@@ -244,6 +254,7 @@ pub struct ModalLayout {
     pub invite: Option<InviteLayout>,
     pub join: Option<JoinLayout>,
     pub remove: Option<RemoveLayout>,
+    pub private_ip: Option<PrivateLayout>,
 }
 
 pub struct InviteLayout {
@@ -344,6 +355,14 @@ impl Layout {
                 }
                 if join.cancel.contains(p) {
                     return Some(Hit::JoinCancel);
+                }
+            }
+            if let Some(private) = &modal.private_ip {
+                if private.edit.contains(p) {
+                    return Some(Hit::PrivateEdit);
+                }
+                if private.save.contains(p) {
+                    return Some(Hit::PrivateSave);
                 }
             }
             if let Some(remove) = &modal.remove {
@@ -451,6 +470,9 @@ impl Layout {
                     return Some(Hit::ChangeDir);
                 }
                 for peer in &page.peers {
+                    if peer.private_ip.contains(p) {
+                        return Some(Hit::PrivatePeer(peer.id.clone()));
+                    }
                     if peer.remove.contains(p) {
                         return Some(Hit::RemovePeer(peer.id.clone()));
                     }
@@ -532,6 +554,14 @@ impl Layout {
             Hit::CheckUpdate => self.settings().and_then(|s| s.header.action),
             Hit::SaveName => self.settings().map(|s| s.save),
             Hit::NameEdit => self.settings().map(|s| s.name_edit),
+            Hit::PrivateEdit => self.modal.as_ref()?.private_ip.as_ref().map(|p| p.edit),
+            Hit::PrivateSave => self.modal.as_ref()?.private_ip.as_ref().map(|p| p.save),
+            Hit::PrivatePeer(id) => self
+                .settings()?
+                .peers
+                .iter()
+                .find(|p| &p.id == id)
+                .map(|p| p.private_ip),
             Hit::RemovePeer(id) => self
                 .settings()
                 .and_then(|s| s.peers.iter().find(|p| &p.id == id))
@@ -541,6 +571,9 @@ impl Layout {
 
     pub fn focusables(&self, app: &App) -> Vec<Hit> {
         if let Some(modal) = &self.modal {
+            if modal.private_ip.is_some() {
+                return vec![Hit::PrivateEdit, Hit::PrivateSave, Hit::ModalClose];
+            }
             let mut out = vec![Hit::TabInvite, Hit::TabJoin];
             if let Some(invite) = &modal.invite {
                 if invite.ready && !invite.expired {
@@ -623,6 +656,7 @@ impl Layout {
                 }
                 out.push(Hit::ChangeDir);
                 for peer in &page.peers {
+                    out.push(Hit::PrivatePeer(peer.id.clone()));
                     out.push(Hit::RemovePeer(peer.id.clone()));
                 }
             }
@@ -1107,16 +1141,17 @@ impl App {
                 name: Rect::new(
                     rect.x + 64.0,
                     rect.y + 10.0,
-                    (rect.w - 200.0).max(0.0),
+                    (rect.w - 272.0).max(0.0),
                     22.0,
                 ),
                 status: Rect::new(
                     rect.x + 64.0,
                     rect.y + 33.0,
-                    (rect.w - 200.0).max(0.0),
+                    (rect.w - 272.0).max(0.0),
                     18.0,
                 ),
                 remove: Rect::new(rect.right() - 20.0 - 72.0, rect.y + 16.0, 72.0, 32.0),
+                private_ip: Rect::new(rect.right() - 196.0, rect.y + 16.0, 94.0, 32.0),
             });
             y += 64.0;
         }
@@ -1166,6 +1201,7 @@ impl App {
                 }
             }
             Modal::Remove => (272.0, false),
+            Modal::PrivateIp => (232.0, false),
         };
         let card_h = card_h.min(self.height_dip() - 24.0);
         let card = Rect::new(
@@ -1179,7 +1215,7 @@ impl App {
         let seg_invite = Rect::new(card.x + 28.0, card.y + 72.0, seg_w, 46.0);
         let seg_join = Rect::new(seg_invite.right(), card.y + 72.0, seg_w, 46.0);
         // 移除确认没有分段标签，清空命中区域，避免点击落在隐藏的标签上。
-        let (seg_invite, seg_join) = if modal == Modal::Remove {
+        let (seg_invite, seg_join) = if modal != Modal::AddDevice {
             (Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(0.0, 0.0, 0.0, 0.0))
         } else {
             (seg_invite, seg_join)
@@ -1188,6 +1224,7 @@ impl App {
         let mut invite = None;
         let mut join = None;
         let mut remove = None;
+        let mut private_ip = None;
         match modal {
             Modal::AddDevice if !tab_join => {
                 let ready = self
@@ -1249,6 +1286,13 @@ impl App {
                     ),
                 });
             }
+            Modal::PrivateIp => {
+                private_ip = Some(PrivateLayout {
+                    description: Rect::new(card.x + 28.0, card.y + 70.0, card.w - 56.0, 40.0),
+                    edit: Rect::new(card.x + 28.0, card.y + 116.0, card.w - 56.0, 42.0),
+                    save: Rect::new(card.right() - 132.0, card.y + 174.0, 104.0, 40.0),
+                });
+            }
             Modal::Remove => {
                 remove = Some(RemoveLayout {
                     body: Rect::new(card.x + 28.0, card.y + 84.0, card.w - 56.0, 96.0),
@@ -1271,6 +1315,7 @@ impl App {
             invite,
             join,
             remove,
+            private_ip,
         })
     }
 

@@ -55,6 +55,7 @@ pub struct Peer {
     pub name: String,
     pub online: bool,
     pub platform: Platform,
+    pub private_ip: String,
     pub kind: DeviceKind,
 }
 
@@ -222,6 +223,11 @@ impl Snapshot {
                     },
                 };
                 snapshot.peers.push(Peer {
+                    private_ip: peer
+                        .get("private_ip")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
                     id,
                     name: non_empty(get_str(p, "name"), "未命名设备"),
                     online: get_bool(p, "online"),

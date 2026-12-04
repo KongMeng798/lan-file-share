@@ -310,6 +310,14 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
                 mainStatus(online),
             )
             row.addView(lines, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(PillButton(this, "私网地址", PillButton.Style.SECONDARY).apply {
+                textSize = 13f
+                setPadding(dp(10), 0, dp(10), 0)
+                handleClick(this) { showPrivateAddressDialog(peer) }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)).apply {
+                    marginEnd = dp(8)
+                }
+            })
             row.addView(PillButton(this, "移除", PillButton.Style.DANGER).apply {
                 textSize = 14f
                 minWidth = dp(64)
@@ -329,6 +337,44 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
             })
             deviceList.addView(row)
         }
+    }
+
+    private fun showPrivateAddressDialog(peer: JSONObject) {
+        val input = EditText(this).apply {
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            hint = "例如：100.64.12.34"
+            setText(peer.text("private_ip"))
+            setSelection(text.length)
+        }
+        val holder = FrameLayout(this).apply {
+            setPadding(dp(24), 0, dp(24), 0)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("私网地址")
+            .setMessage("输入「${peer.text("name")}」的 Tailscale IPv4 地址。留空可清除。")
+            .setView(holder)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存", null)
+            .create()
+        dialog.setOnShowListener {
+            val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            save.setOnClickListener {
+                save.isEnabled = false
+                state.command("peer_address", JSONObject().put("peer", peer.text("id"))
+                    .put("address", input.text.toString())) { error, _ ->
+                    if (error == null) {
+                        dialog.dismiss()
+                        toast("私网地址已保存")
+                    } else {
+                        input.error = error
+                        save.isEnabled = true
+                    }
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun mainStatus(online: Boolean): TextView {

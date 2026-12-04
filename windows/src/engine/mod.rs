@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use config::EngineConfig;
+use config::{DEFAULT_TCP_PORT, EngineConfig};
 use group::{Envelope, GroupStore};
 use identity::{Identity, TlsContext};
 pub use pin::is_pin;
@@ -77,7 +77,26 @@ impl PendingInvite {
     }
 }
 
+type PeerRoutes = [Option<SocketAddr>; 2];
+
 impl Inner {
+    fn peer_routes(&self, peer: &PeerInfo) -> PeerRoutes {
+        if let Some((_, address)) = self.config.peer_hints.iter().find(|(id, _)| id == &peer.id) {
+            return [Some(*address), None];
+        }
+        let private = peer
+            .private_ip
+            .map(|ip| SocketAddr::from((ip, DEFAULT_TCP_PORT)));
+        if peer
+            .last_hint
+            .is_some_and(|t| t.elapsed() <= state::ONLINE_WINDOW)
+        {
+            [peer.addr, private]
+        } else {
+            [private, peer.addr]
+        }
+    }
+
     pub fn lock_state(&self) -> MutexGuard<'_, RuntimeState> {
         self.state
             .lock()
@@ -252,6 +271,9 @@ impl Engine {
                 if let Some(platform) = &peer.platform {
                     value["platform"] = json!(platform);
                 }
+                if let Some(ip) = peer.private_ip {
+                    value["private_ip"] = json!(ip.to_string());
+                }
                 peers.push(value);
             }
             let mut files = Vec::new();
@@ -312,6 +334,9 @@ impl Engine {
             "invite" => self.invite(),
             "join" => self.join(&arg_str(&args, "code")?),
             "remove" => self.remove(&arg_str(&args, "peer")?),
+            "peer_address" => {
+                self.peer_address(&arg_str(&args, "peer")?, &arg_str(&args, "address")?)
+            }
             "rename" => self.rename(&arg_str(&args, "name")?),
             "directory" => self.change_directory(&arg_str(&args, "path")?),
             "send" => self.send(&args),
@@ -474,6 +499,34 @@ impl Engine {
         Ok((invite.id, address, response))
     }
 
+    fn peer_address(&self, id: &str, input: &str) -> Result<Value> {
+        let private_ip = match input.trim() {
+            "" => None,
+            ip => Some(state::parse_private_ip(ip).context("请输入对方的 Tailscale IPv4 地址")?),
+        };
+        let mut state = self.inner.lock_state();
+        if id == self.inner.identity.id()
+            || !state.group.as_ref().is_some_and(|group| {
+                group.is_member(self.inner.identity.id()) && group.is_member(id)
+            })
+        {
+            bail!("只能为已配对的设备设置私网地址");
+        }
+        let peer = state
+            .peers
+            .entry(id.to_string())
+            .or_insert_with(|| PeerInfo::new(id.to_string()));
+        let previous = peer.private_ip;
+        peer.private_ip = private_ip;
+        if let Err(error) = state::save_peer_cache(&self.inner.data_dir, &state.peers) {
+            if let Some(peer) = state.peers.get_mut(id) {
+                peer.private_ip = previous;
+            }
+            return Err(error);
+        }
+        Ok(json!({"ok": true}))
+    }
+
     fn remove(&self, peer_id: &str) -> Result<Value> {
         if !util::is_lower_hex_64(peer_id) {
             bail!("设备 ID 无效");
@@ -481,7 +534,7 @@ impl Engine {
         if peer_id == self.inner.identity.id() {
             bail!("不能移除本机");
         }
-        let (address, events, name) = {
+        let (routes, events, name) = {
             let mut state = self.inner.lock_state();
             let Some(group) = state.group.as_ref() else {
                 bail!("本机尚未加入设备组");
@@ -498,28 +551,19 @@ impl Engine {
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
             updated.save(&self.inner.data_dir)?;
             state.group = Some(updated.clone());
-            let address = state
+            let routes = state
                 .peers
                 .remove(peer_id)
-                .and_then(|peer| peer.addr)
-                .or_else(|| {
-                    self.inner
-                        .config
-                        .peer_hints
-                        .iter()
-                        .find(|(id, _)| id == peer_id)
-                        .map(|(_, address)| *address)
-                });
+                .map(|peer| self.inner.peer_routes(&peer))
+                .unwrap_or_default();
             state::save_peer_cache(&self.inner.data_dir, &state.peers)?;
-            (address, updated.envelopes(), state.name.clone())
+            (routes, updated.envelopes(), state.name.clone())
         };
-        if let Some(address) = address {
-            let inner = self.inner.clone();
-            let peer = peer_id.to_string();
-            std::thread::spawn(move || {
-                let _ = send_events_once(&inner, &peer, address, &events, &name);
-            });
-        }
+        let inner = self.inner.clone();
+        let peer = peer_id.to_string();
+        std::thread::spawn(move || {
+            let _ = send_events_once(&inner, &peer, routes, &events, &name);
+        });
         // Remaining members learn the removal without waiting for the next
         // maintenance tick.
         let inner = self.inner.clone();
@@ -685,7 +729,7 @@ pub(super) fn sync_peer(inner: &Arc<Inner>, peer_id: &str) -> proto::WireResult<
     if !util::is_lower_hex_64(peer_id) {
         return Err(WireError::BadRequest);
     }
-    let (address, events, name, files) = {
+    let (routes, events, name, files) = {
         let state = inner.lock_state();
         let Some(group) = state.group.as_ref() else {
             return Err(WireError::Forbidden);
@@ -696,18 +740,16 @@ pub(super) fn sync_peer(inner: &Arc<Inner>, peer_id: &str) -> proto::WireResult<
         let Some(peer) = state.peers.get(peer_id) else {
             return Err(WireError::NotFound);
         };
-        let Some(address) = peer.addr else {
-            return Err(WireError::NotFound);
-        };
+        let routes = inner.peer_routes(peer);
         let files = state
             .shares
             .iter()
             .filter(|record| shares::is_available(record))
             .map(shares::entry_for)
             .collect::<Vec<_>>();
-        (address, group.envelopes(), state.name.clone(), files)
+        (routes, group.envelopes(), state.name.clone(), files)
     };
-    let mut stream = proto::connect_pinned(inner, peer_id, address)?;
+    let mut stream = proto::connect_routes(inner, peer_id, routes)?;
     proto::write_frame(
         &mut stream,
         &json!({
@@ -810,11 +852,11 @@ fn mark_forbidden(inner: &Arc<Inner>, peer_id: &str) {
 fn send_events_once(
     inner: &Arc<Inner>,
     peer_id: &str,
-    address: SocketAddr,
+    routes: PeerRoutes,
     events: &[Envelope],
     name: &str,
 ) -> proto::WireResult<()> {
-    let mut stream = proto::connect_pinned(inner, peer_id, address)?;
+    let mut stream = proto::connect_routes(inner, peer_id, routes)?;
     proto::write_frame(
         &mut stream,
         &json!({
@@ -868,20 +910,6 @@ fn tick(inner: &Arc<Inner>) {
                 state.peers.insert(id.clone(), PeerInfo::new(id.clone()));
                 changed = true;
             }
-            if let Some((_, address)) = inner
-                .config
-                .peer_hints
-                .iter()
-                .find(|(hint_id, _)| hint_id == id)
-            {
-                let peer = state.peers.get_mut(id).expect("inserted above");
-                if peer.addr != Some(*address) {
-                    peer.addr = Some(*address);
-                    peer.last_hint = Some(Instant::now());
-                    peer.last_hint_ms = util::now_ms();
-                    changed = true;
-                }
-            }
         }
         let now = Instant::now();
         for (id, peer) in state.peers.iter_mut() {
@@ -889,9 +917,9 @@ fn tick(inner: &Arc<Inner>) {
             if !members.contains(id) {
                 continue;
             }
-            let Some(address) = peer.addr else {
+            if inner.peer_routes(peer).iter().all(Option::is_none) {
                 continue;
-            };
+            }
             if peer
                 .last_sync_attempt
                 .is_some_and(|last| now.duration_since(last) < Duration::from_secs(2))
@@ -902,7 +930,7 @@ fn tick(inner: &Arc<Inner>) {
                 continue;
             }
             peer.last_sync_attempt = Some(now);
-            targets.push((id.clone(), address));
+            targets.push(id.clone());
         }
         changed
     };
@@ -910,19 +938,9 @@ fn tick(inner: &Arc<Inner>) {
         let state = inner.lock_state();
         let _ = state::save_peer_cache(&inner.data_dir, &state.peers);
     }
-    for (id, address) in targets {
+    for id in targets {
         let inner = inner.clone();
         std::thread::spawn(move || {
-            if inner
-                .lock_state()
-                .peers
-                .get(&id)
-                .and_then(|peer| peer.addr)
-                .is_none_or(|current| current != address)
-            {
-                inner.end_sync(&id);
-                return;
-            }
             let _ = sync_peer(&inner, &id);
             inner.end_sync(&id);
         });

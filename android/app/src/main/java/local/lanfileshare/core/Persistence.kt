@@ -232,16 +232,38 @@ internal class GroupStore(
     }
 }
 
+internal fun isPrivatePeerIp(value: String): Boolean {
+    val parts = value.split('.')
+    return parts.size == 4 && parts[0] == "100" && parts[1].toIntOrNull() in 64..127 &&
+        parts.all { part ->
+            part.length in 1..3 && (part.length == 1 || part[0] != '0') &&
+                part.all { it in '0'..'9' } && part.toIntOrNull() in 0..255
+        }
+}
+
+internal data class PeerEndpoint(val host: String, val port: Int)
+
 internal class PeerEntry(
     val id: String,
     var name: String = "",
     var platform: String = "",
     var host: String = "",
     var port: Int = 0,
-    var lastSeen: Long = 0,
+    var privateIp: String = "",
+    var lastDiscovery: Long = 0,
     var lastAuth: Long = 0,
     var files: List<RemoteFile> = emptyList(),
-)
+) {
+    fun routes(now: Long): List<PeerEndpoint> {
+        val lan = if (host.isNotBlank() && port in 1..65535) PeerEndpoint(host, port) else null
+        val vpn = privateIp.takeIf { it.isNotEmpty() }?.let { PeerEndpoint(it, Wire.DEFAULT_TCP_PORT) }
+        return if (lastDiscovery > 0 && now - lastDiscovery <= 15_000) {
+            listOfNotNull(lan, vpn).distinct()
+        } else {
+            listOfNotNull(vpn, lan).distinct()
+        }
+    }
+}
 
 internal class PeerCache(private val file: File) {
     private val lock = Any()
@@ -260,6 +282,7 @@ internal class PeerCache(private val file: File) {
                 entry.platform = platformOrEmpty(obj.optString("platform", ""))
                 entry.host = obj.optString("host", "")
                 entry.port = obj.optInt("port", 0).coerceIn(0, 65535)
+                entry.privateIp = obj.optString("private_ip", "").takeIf(::isPrivatePeerIp).orEmpty()
                 entry.files = parseFiles(obj.optJSONArray("files"))
                 entry.lastAuth = 0
                 peers[id] = entry
@@ -273,7 +296,7 @@ internal class PeerCache(private val file: File) {
             val entry = peers.getOrPut(id) { PeerEntry(id) }
             entry.host = host
             entry.port = port
-            entry.lastSeen = now
+            entry.lastDiscovery = now
         }
     }
 
@@ -296,8 +319,19 @@ internal class PeerCache(private val file: File) {
             if (!host.isNullOrBlank()) entry.host = host
             if (port != null && port in 1..65535) entry.port = port
             entry.lastAuth = now
-            entry.lastSeen = now
             saveLocked()
+        }
+    }
+
+    fun setPrivateIp(id: String, address: String) = synchronized(lock) {
+        val entry = peers.getOrPut(id) { PeerEntry(id) }
+        val previous = entry.privateIp
+        entry.privateIp = address
+        try {
+            saveLocked()
+        } catch (e: Exception) {
+            entry.privateIp = previous
+            throw e
         }
     }
 
@@ -344,7 +378,8 @@ internal class PeerCache(private val file: File) {
         platform = entry.platform,
         host = entry.host,
         port = entry.port,
-        lastSeen = entry.lastSeen,
+        privateIp = entry.privateIp,
+        lastDiscovery = entry.lastDiscovery,
         lastAuth = entry.lastAuth,
         files = entry.files,
     )
@@ -358,6 +393,7 @@ internal class PeerCache(private val file: File) {
                 .put("platform", entry.platform)
                 .put("host", entry.host)
                 .put("port", entry.port)
+                .put("private_ip", entry.privateIp)
                 .put("files", JSONArray().also { files ->
                     entry.files.forEach { files.put(it.toJson()) }
                 }))

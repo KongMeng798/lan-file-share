@@ -2,9 +2,9 @@
 <resources>
     <string name="app_name">Lan File Share</string>
     <string name="channel_receive_name">后台接收</string>
-    <string name="channel_receive_description">在同网设备发送文件时保持接收服务在线</string>
+    <string name="channel_receive_description">保持接收服务在线以接收已配对设备发来的文件</string>
     <string name="notification_receive_title">后台接收已开启</string>
-    <string name="notification_receive_idle">正在监听同网设备</string>
+    <string name="notification_receive_idle">等待已配对设备发送文件</string>
     <string name="notification_stop">停止</string>
     <string name="permission_camera_reason">扫描另一台设备的一次性配对二维码。</string>
     <string name="camera_unavailable">无法使用相机</string>
