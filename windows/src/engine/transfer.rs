@@ -367,7 +367,7 @@ fn authorized(inner: &Inner, peer_id: &str) -> bool {
 
 /// Starts one background worker for a multi-file direct send. Every file has
 /// its own task row and result; one failure does not mark the others failed.
-pub fn start_send(inner: &Arc<Inner>, peer_id: &str, paths: &[String]) -> Result<()> {
+pub fn start_send(inner: &Arc<Inner>, peer_id: &str, paths: &[String]) -> Result<Vec<String>> {
     if !is_lower_hex_64(peer_id) {
         bail!("设备 ID 无效");
     }
@@ -436,6 +436,15 @@ pub fn start_send(inner: &Arc<Inner>, peer_id: &str, paths: &[String]) -> Result
             })
             .collect::<Vec<_>>()
     };
+    let ids = tasks
+        .iter()
+        .map(|task| {
+            task.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .id
+                .clone()
+        })
+        .collect();
     let inner = inner.clone();
     let peer_id = peer_id.to_string();
     std::thread::spawn(move || {
@@ -444,7 +453,7 @@ pub fn start_send(inner: &Arc<Inner>, peer_id: &str, paths: &[String]) -> Result
             inner.save_transfer_history();
         }
     });
-    Ok(())
+    Ok(ids)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

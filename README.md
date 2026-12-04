@@ -23,6 +23,35 @@ Windows 安装包按当前用户安装，未做 Authenticode 签名。Android AP
 - [LAN/1 协议](PROTOCOL.md) · [界面与核心接口](UI-API.md)
 - [协作约定](AGENTS.md) · [Claude Code 指引](CLAUDE.md)
 
+## 让 AI 发送文件（Windows）
+
+安装 Windows 版 0.4.0 或更新版本，先在 Lan File Share 中配对，再让应用保持运行（可以收进托盘）。Claude、Google Antigravity（反重力）和 Codex 在同一台 Windows 上通过本地 `stdio` 接入，不需要 API 密钥或公网地址。接收端仍使用原来的 Windows 或 Android 客户端，不需要配置 AI。
+
+- **Claude Code / Codex CLI / Antigravity CLI**：在 PowerShell 中运行对应的一行。默认安装路径找不到时先确认是否已升级，不要继续注册：
+
+  ```powershell
+  $mcp = Join-Path $env:LOCALAPPDATA 'Lan File Share\lan-file-share-mcp.exe' # 找到安装包自带的 MCP 程序
+  if (-not (Test-Path -LiteralPath $mcp -PathType Leaf)) { throw '请先安装 Windows 新版 Lan File Share' }
+  claude mcp add --transport stdio --scope user lan-file-share -- $mcp # 注册到 Claude Code
+  agy mcp add lan-file-share $mcp # 注册到 Antigravity，使用其全局 MCP 配置
+  codex mcp add lan-file-share -- $mcp # 注册到 Codex
+  ```
+
+- **Claude Desktop / Antigravity 图形界面**：Claude Desktop 用 **Settings → Developer → Edit Config** 打开本地配置；Antigravity IDE 用 **MCP Servers → Manage MCP Servers → View raw config**，Antigravity App 可编辑 `$HOME\.gemini\config\mcp_config.json`。把 `lan-file-share` 项合并到已有的 `mcpServers`，不要替换其他条目。路径填写上面 `$mcp` 对应的实际绝对路径，JSON 中的反斜杠需写成 `\\`。保存后刷新 MCP 列表或重启 AI 客户端。
+
+  ```json
+  {
+    "mcpServers": {
+      "lan-file-share": {
+        "command": "C:\\Users\\你的账户\\AppData\\Local\\Lan File Share\\lan-file-share-mcp.exe",
+        "args": []
+      }
+    }
+  }
+  ```
+
+配置后可说：「把 `D:\资料\会议纪要.pdf` 发到我的手机，告诉我对方有没有保存。」AI 会先查已配对设备；Windows 应用弹窗显示接收方与文件完整路径，点「是」才会发送。任务按文件返回状态，只有 `saved` 表示对方已保存。MCP 不会替你配对、扫描本机目录或开放公网入口；文件内容由现有传输引擎加密直发，不经过 AI 服务。
+
 ## 验收范围
 
 - Windows 实际原生窗口完成配对、文件选择和直发；关闭主窗口到托盘后，接收 2 GiB 文件，传输在 512 MiB 后模拟断线，续传后的 SHA-256 一致。Rust 集成测试进一步验证直发和按需下载由同一个任务自动续传，未连接成功的离线直发不会排队。
@@ -84,7 +113,7 @@ cargo test --locked --manifest-path windows/Cargo.toml generated_identity_round_
 
 ### Android 与互通测试
 
-在**项目根目录**构建 Rust 互通测试宿主。Android 测试默认读取这个输出位置，宿主缺失时跳过两个跨端用例。
+在**项目根目录**构建 Rust 互通测试宿主。Android 测试默认读取这个输出位置，宿主缺失时跳过跨端用例。
 
 ```powershell
 cargo build --locked --release --manifest-path tools/protocol-check/Cargo.toml --target-dir windows/target # 构建供互通测试使用的 Rust 宿主
@@ -112,4 +141,10 @@ cargo build --locked --release --manifest-path tools/protocol-check/Cargo.toml -
 
 ```powershell
 python -I tools/verify_protocol.py windows/target/release/lanfile-protocol-check.exe --bytes 2147483648 # 验证 2 GiB 断点续传及访问控制
+```
+
+在 Windows 桌面会话中，构建正式 Windows 程序和 Rust 互通宿主后，还可验证 MCP。脚本使用隔离数据和测试文件，操作测试窗口的确认按钮，不读取真实设备组：
+
+```powershell
+python -I tools/verify_mcp.py windows/target/release windows/target/release/lanfile-protocol-check.exe # 验证 MCP 握手、发送确认、取消和落盘
 ```

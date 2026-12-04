@@ -638,8 +638,8 @@ impl Engine {
     fn send(&self, args: &Value) -> Result<Value> {
         let peer = arg_str(args, "peer")?;
         let paths = arg_strings(args, "paths")?;
-        transfer::start_send(&self.inner, peer, &paths)?;
-        Ok(json!({"ok": true}))
+        let ids = transfer::start_send(&self.inner, peer, &paths)?;
+        Ok(json!({"ok": true, "transfer_ids": ids}))
     }
 
     fn download(&self, args: &Value) -> Result<Value> {

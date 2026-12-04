@@ -15,8 +15,8 @@ mod tray;
 mod update;
 mod win32;
 
+use lan_file_share::local_mcp::data_dir;
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -225,18 +225,6 @@ fn run_window(gdi_token: usize) -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-
-fn data_dir() -> PathBuf {
-    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(base).join("LanFileShare");
-    }
-    if let Some(base) = std::env::var_os("APPDATA") {
-        return PathBuf::from(base).join("LanFileShare");
-    }
-    std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("LanFileShare")
 }
 
 pub fn fatal(error: &str) {

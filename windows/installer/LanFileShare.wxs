@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="Lan File Share" Language="2052" Codepage="936"
-           Version="0.3.2" Manufacturer="Lan File Share"
+           Version="0.4.0" Manufacturer="Lan File Share"
            UpgradeCode="7936F214-387D-5233-9F6E-6DAFEAC9539E">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
     <MajorUpgrade Schedule="afterInstallInitialize"
@@ -20,6 +20,11 @@
             <RegistryValue Root="HKCU" Key="Software\Lan File Share\Installer"
                            Name="Installed" Type="integer" Value="1" KeyPath="yes" />
           </Component>
+          <Component Id="McpAdapter" Guid="B2BEFF3F-8D25-4F98-8FBC-7F9077F6FBAE" Win64="yes">
+            <File Id="McpExecutable" Name="lan-file-share-mcp.exe" Source="$(var.McpExecutable)" />
+            <RegistryValue Root="HKCU" Key="Software\Lan File Share\Installer"
+                           Name="McpInstalled" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder" />
@@ -27,6 +32,7 @@
 
     <Feature Id="Complete" Title="Lan File Share" Level="1">
       <ComponentRef Id="Application" />
+      <ComponentRef Id="McpAdapter" />
     </Feature>
   </Product>
 </Wix>

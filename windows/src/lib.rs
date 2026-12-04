@@ -4,6 +4,8 @@
 //! sharing and transfer work happens in the engine's own threads.
 
 mod engine;
+#[cfg(windows)]
+pub mod local_mcp;
 
 pub use engine::{Engine, is_pin};
 

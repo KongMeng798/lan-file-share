@@ -366,6 +366,7 @@ impl App {
                 self.starting = false;
                 self.startup_error = None;
                 self.engine = Some(engine.clone());
+                lan_file_share::local_mcp::start(engine.clone(), self.data_dir.clone());
                 if !self.poller_started {
                     self.poller_started = true;
                     engine::spawn_poller(
