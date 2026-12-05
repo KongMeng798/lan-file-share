@@ -105,8 +105,8 @@ async fn handle(mut server: NamedPipeServer, engine: Engine, approval: Arc<Mutex
     };
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         pipe::write(&mut server, &reply).await?;
-        // Let the client consume the reply before closing the server handle.
-        server.read(&mut extra).await?;
+        // Wait for the client to consume the reply and close; no further frame is expected.
+        let _bytes_read = server.read(&mut extra).await?;
         Ok::<_, anyhow::Error>(())
     })
     .await;

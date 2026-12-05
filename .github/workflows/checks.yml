@@ -1,0 +1,65 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-and-android:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check project and package metadata
+        run: |
+          $arguments = @('tools/check_project.py')
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $arguments += $env:GITHUB_REF_NAME }
+          python -I @arguments
+      - name: Install LLVM-MinGW
+        run: |
+          $toolchain = 'llvm-mingw-20261117-ucrt-x86_64'
+          $archive = Join-Path $env:RUNNER_TEMP "$toolchain.zip"
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/$toolchain.zip" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412') {
+            throw 'LLVM-MinGW archive checksum mismatch'
+          }
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP "$toolchain/bin"
+          "CC_x86_64_pc_windows_gnullvm=$bin/clang.exe" >> $env:GITHUB_ENV
+          "AR_x86_64_pc_windows_gnullvm=$bin/llvm-ar.exe" >> $env:GITHUB_ENV
+          $bin >> $env:GITHUB_PATH
+      - name: Check, test and build Windows
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fmt --manifest-path windows/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path windows/Cargo.toml --all-targets
+          # Engine tests discover a free loopback port before opening the engine.
+          cargo test --locked --manifest-path windows/Cargo.toml -- --test-threads=1
+          cargo build --locked --release --manifest-path windows/Cargo.toml
+          cargo build --locked --release --manifest-path tools/protocol-check/Cargo.toml --target-dir windows/target
+          "LANFILE_PROTOCOL_CHECK_EXE=$PWD/windows/target/release/lanfile-protocol-check.exe" >> $env:GITHUB_ENV
+      - name: Install required Android SDK packages
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
+          & $sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Build, lint and test Android with the Rust host
+        working-directory: android
+        run: .\gradlew.bat --no-daemon assembleDebug lintDebug testDebugUnitTest
+      - name: Require Windows and Android interop results
+        run: python -I tools/check_project.py --interop-results android/app/build/test-results/testDebugUnitTest
