@@ -128,6 +128,25 @@ class InviteAndPathTest {
         }
     }
 
+    @Test(timeout = 2_000)
+    fun collisionCandidatesStillExcludeReservedNames() {
+        val extension = "." + "e".repeat(251)
+        val desired = "x$extension"
+        // A 3-byte stem fits here. Occupy the compact sequence up to the first
+        // candidate that would match the reserved name AUX.
+        val existing = (0 until "aux".toInt(36)).mapTo(hashSetOf(desired)) { it.toString(36) + extension }
+        val candidate = PathSafety.uniqueName(desired, existing)
+        assertTrue("generated a reserved or invalid basename: $candidate", PathSafety.isValidFileName(candidate))
+        assertTrue(candidate.endsWith(extension))
+        assertFalse(existing.any { it.equals(candidate, ignoreCase = true) })
+    }
+
+    @Test
+    fun shortNamesKeepTheirExistingFormatBeyondOneThousandCollisions() {
+        val existing = (1..1000).mapTo(hashSetOf("a.txt")) { "a ($it).txt" }
+        assertEquals("a-1001.txt", PathSafety.uniqueName("a.txt", existing))
+    }
+
     @Test
     fun settingsValidateDisplayNames() {
         assertTrue(Settings.isValidName("书房电脑"))
