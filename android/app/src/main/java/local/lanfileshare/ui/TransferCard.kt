@@ -154,8 +154,8 @@ internal fun transferCardView(
                 activity.startActivity(Intent(activity, ReceivedFolderActivity::class.java)
                     .putExtra(ReceivedFolderActivity.EXTRA_PATH, path))
             })
-            actions.addView(savedAction(activity, "打开方式") {
-                openSavedItem(activity, path, name)
+            actions.addView(savedAction(activity, "文件操作") {
+                showSavedFileActions(activity, path, name)
             }.apply {
                 (layoutParams as LinearLayout.LayoutParams).marginStart = activity.dp(8)
             })

@@ -2,11 +2,16 @@ package local.lanfileshare.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -15,14 +20,84 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import local.lanfileshare.R
+import local.lanfileshare.core.FileTransfer
+import local.lanfileshare.core.scanReceivedDocument
+import java.io.FileNotFoundException
+import java.io.IOException
 
 abstract class BaseActivity : Activity() {
+
+    private data class SavedFileExport(val source: Uri, val mime: String)
+    private var savedFileExport: SavedFileExport? = null
 
     protected open fun darkSystemBars(): Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureWindow()
+        savedInstanceState?.getString("saved_export_source")?.let { source ->
+            savedFileExport = SavedFileExport(Uri.parse(source), savedInstanceState.getString("saved_export_mime").orEmpty())
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        savedFileExport?.let {
+            outState.putString("saved_export_source", it.source.toString())
+            outState.putString("saved_export_mime", it.mime)
+        }
+    }
+
+    internal fun pickSavedFileDestination(source: Uri, name: String, mime: String) {
+        if (savedFileExport != null) return
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, name)
+        }
+        try {
+            savedFileExport = SavedFileExport(source, mime)
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, SAVE_FILE_REQUEST)
+        } catch (_: ActivityNotFoundException) {
+            savedFileExport = null
+            toast("系统文件选择器不可用")
+        }
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SAVE_FILE_REQUEST) return
+        val export = savedFileExport
+        savedFileExport = null
+        val target = data?.data
+        if (resultCode != RESULT_OK || export == null || target == null) return
+        val state = AppState.get(this)
+        toast("正在保存副本…")
+        state.runTask {
+            val result = runCatching {
+                val from = contentResolver.openFileDescriptor(export.source, "r") ?: throw FileNotFoundException()
+                ParcelFileDescriptor.AutoCloseInputStream(from).use { input ->
+                    val size = from.statSize
+                    val output = contentResolver.openOutputStream(target, "wt") ?: throw IOException()
+                    val copied = output.use { FileTransfer.copyToOutput(input, it) }
+                    if (size >= 0 && copied != size) throw IOException("Short write")
+                }
+                scanReceivedDocument(this, target, export.mime)
+            }.onFailure {
+                // ACTION_CREATE_DOCUMENT supplies a newly created document for this export.
+                runCatching { DocumentsContract.deleteDocument(contentResolver, target) }
+            }
+            state.runOnMain {
+                if (isFinishing || isDestroyed) return@runOnMain
+                toast(result.fold({ "副本已保存" }, { "另存失败 · ${savedFileExportError(it)}" }))
+            }
+        }
+    }
+
+    private companion object {
+        const val SAVE_FILE_REQUEST = 5104
     }
 
     private fun configureWindow() {

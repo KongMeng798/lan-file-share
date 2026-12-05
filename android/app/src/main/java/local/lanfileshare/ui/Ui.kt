@@ -394,14 +394,15 @@ fun mimeForName(name: String): String {
     }
 }
 
-fun openSavedItem(activity: Activity, path: String, name: String) {
+internal fun savedItemUri(context: Context, path: String): Uri? {
     val stored = Uri.parse(path)
-    val uri = if (stored.scheme == "content") {
-        stored
-    } else {
-        val file = if (stored.scheme == "file") stored.path?.let(::File) else File(path)
-        file?.let { local.lanfileshare.service.SavedFileProvider.uriFor(activity, it) }
-    }
+    if (stored.scheme == "content") return stored
+    val file = if (stored.scheme == "file") stored.path?.let(::File) else File(path)
+    return file?.let { local.lanfileshare.service.SavedFileProvider.uriFor(context, it) }
+}
+
+fun openSavedItem(activity: Activity, path: String, name: String) {
+    val uri = savedItemUri(activity, path)
     if (uri == null) {
         activity.toast("无法访问此文件")
         return

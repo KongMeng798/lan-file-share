@@ -4,9 +4,9 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
@@ -117,10 +117,15 @@ internal class AndroidFileStorage(private val context: Context) : FileStorage {
     }
 
     private val defaultReceiveDir = File(context.filesDir, "received")
+    private val publicFiles = PublicReceivedFiles(resolver)
     private val publishLock = Any()
 
     override fun checkReceiveDir(uri: String) {
         if (uri.isBlank()) {
+            if (PublicReceiveFolder.supported) {
+                requireArg(Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED, ErrorCode.DIRECTORY_WRITE)
+                return
+            }
             requireArg(defaultReceiveDir.isDirectory || defaultReceiveDir.mkdirs() ||
                 defaultReceiveDir.isDirectory, ErrorCode.DIRECTORY_WRITE)
             requireArg(defaultReceiveDir.canWrite(), ErrorCode.DIRECTORY_WRITE)
@@ -161,7 +166,15 @@ internal class AndroidFileStorage(private val context: Context) : FileStorage {
         isCancelled: () -> Boolean,
     ): CreatedDocument = directoryOperation(ErrorCode.DIRECTORY_WRITE) {
         if (dirUri.isNotBlank()) {
-            return@directoryOperation FileTransfer.commit(this, dirUri, name, temp, size, isCancelled)
+            val created = FileTransfer.commit(this, dirUri, name, temp, size, isCancelled)
+            scanReceivedDocument(context, Uri.parse(created.uri), receivedMimeType(created.name))
+            return@directoryOperation created
+        }
+        if (PublicReceiveFolder.supported) {
+            val mime = mimeType(name)
+            return@directoryOperation temp.inputStream().use { input ->
+                publicFiles.publish(PublicReceiveFolder.forMime(mime), name, mime, input, size, isCancelled)
+            }
         }
         synchronized(publishLock) {
             if (isCancelled()) throw CoreException(ErrorCode.CANCELLED)
@@ -225,18 +238,17 @@ internal class AndroidFileStorage(private val context: Context) : FileStorage {
 
     override fun delete(uri: String): Boolean = try {
         val file = File(uri)
-        if (file.parentFile == defaultReceiveDir) file.delete()
-        else DocumentsContract.deleteDocument(resolver, Uri.parse(uri))
+        val parsed = Uri.parse(uri)
+        when {
+            file.parentFile == defaultReceiveDir -> file.delete()
+            PublicReceiveFolder.fromUri(parsed) != null -> resolver.delete(parsed, null, null) == 1
+            else -> DocumentsContract.deleteDocument(resolver, parsed)
+        }
     } catch (_: Exception) {
         false
     }
 
-    override fun mimeType(name: String): String {
-        val extension = name.substringAfterLast('.', "").lowercase()
-        if (extension.isEmpty()) return "application/octet-stream"
-        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
-            ?: "application/octet-stream"
-    }
+    override fun mimeType(name: String): String = receivedMimeType(name)
 }
 
 /** Streaming helpers shared by SAF and the JVM test storage. */
@@ -306,20 +318,8 @@ internal object FileTransfer {
         val staging = storage.createFile(dirUri, tempName, "application/octet-stream")
             ?: throw CoreException(ErrorCode.IO, "cannot create staging document")
         try {
-            var copied = 0L
-            storage.openOutput(staging.uri).use { output ->
-                tempFile.inputStream().use { input ->
-                    val buffer = ByteArray(BUFFER)
-                    while (true) {
-                        if (isCancelled()) throw CoreException(ErrorCode.CANCELLED)
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        if (read == 0) continue
-                        output.write(buffer, 0, read)
-                        copied += read
-                    }
-                }
-                output.flush()
+            val copied = storage.openOutput(staging.uri).use { output ->
+                tempFile.inputStream().use { input -> copyToOutput(input, output, isCancelled) }
             }
             if (copied != size) throw CoreException(ErrorCode.IO, "short write")
             if (isCancelled()) throw CoreException(ErrorCode.CANCELLED)
@@ -347,18 +347,18 @@ internal object FileTransfer {
         }
     }
 
-    fun copyFileToOutput(file: File, output: OutputStream): Long {
+    fun copyToOutput(input: InputStream, output: OutputStream, isCancelled: () -> Boolean = { false }): Long {
         var total = 0L
-        file.inputStream().use { input ->
-            val buffer = ByteArray(BUFFER)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                if (read == 0) continue
-                output.write(buffer, 0, read)
-                total += read
-            }
+        val buffer = ByteArray(BUFFER)
+        while (true) {
+            if (isCancelled()) throw CoreException(ErrorCode.CANCELLED)
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read == 0) continue
+            output.write(buffer, 0, read)
+            total += read
         }
+        output.flush()
         return total
     }
 

@@ -175,7 +175,7 @@ class StorageCommitTest {
         }
 
         val copyOut = ByteArrayOutputStream()
-        assertEquals(5L, FileTransfer.copyFileToOutput(target, copyOut))
+        assertEquals(5L, target.inputStream().use { FileTransfer.copyToOutput(it, copyOut) })
         assertEquals(5, copyOut.size())
     }
 

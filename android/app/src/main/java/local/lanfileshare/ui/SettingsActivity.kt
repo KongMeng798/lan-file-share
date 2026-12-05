@@ -16,6 +16,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import local.lanfileshare.R
+import local.lanfileshare.core.PublicReceiveFolder
 import local.lanfileshare.service.ReceiveService
 import org.json.JSONObject
 
@@ -81,7 +82,7 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         content.addView(divider())
         content.addView(sectionLabel("接收目录"))
         val directoryRow = settingRow(Icon.FOLDER)
-        directoryView = text("应用内接收目录（默认）", 17f, color(R.color.ink), medium = true).apply {
+        directoryView = text(friendlyDirectory(""), 17f, color(R.color.ink), medium = true).apply {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -227,7 +228,11 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         val directory = snapshot.text("directory")
         directoryView.text = friendlyDirectory(directory)
         directoryView.contentDescription = directoryView.text
-        directoryMeta.text = if (directory.isBlank()) "无需目录授权，可在传输记录中打开文件" else "直发和组内下载均保存到此目录"
+        directoryMeta.text = when {
+            directory.isNotBlank() -> "直发和组内下载均保存到此目录"
+            PublicReceiveFolder.supported -> "图片、视频和其他文件分别存入 Pictures、Movies、Download 下的 LanFileShare 文件夹"
+            else -> "在传输记录的文件操作中可另存到系统目录"
+        }
         defaultDirectoryButton.visibility = if (directory.isBlank()) View.GONE else View.VISIBLE
         renderBackgroundStatus(snapshot)
         renderDevices(snapshot)
@@ -422,7 +427,7 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
     }
 
     private fun friendlyDirectory(value: String): String {
-        if (value.isBlank()) return "应用内接收目录（默认）"
+        if (value.isBlank()) return if (PublicReceiveFolder.supported) "默认接收目录" else "应用内接收目录（默认）"
         if (!value.startsWith("content://")) return value
         return try {
             val segment = Uri.decode(Uri.parse(value).lastPathSegment ?: "")

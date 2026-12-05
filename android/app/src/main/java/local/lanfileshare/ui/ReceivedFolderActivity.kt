@@ -1,14 +1,16 @@
 package local.lanfileshare.ui
 
-import android.content.Intent
+import android.content.ContentUris
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.provider.MediaStore.MediaColumns
 import android.widget.ArrayAdapter
 import android.widget.LinearLayout
 import android.widget.ListView
 import local.lanfileshare.R
+import local.lanfileshare.core.PublicReceiveFolder
 import java.io.File
 
 private fun treeDocumentId(path: String): String? = runCatching {
@@ -16,9 +18,11 @@ private fun treeDocumentId(path: String): String? = runCatching {
 }.getOrNull()
 
 internal fun receivedFolderLabel(path: String): String {
-    if (!path.startsWith("content://")) return "应用内接收目录"
+    val uri = Uri.parse(path)
+    if (uri.scheme != "content") return "应用内接收目录"
+    PublicReceiveFolder.fromUri(uri)?.let { return it.label }
     val id = treeDocumentId(path) ?: return "自选接收目录"
-    return if (Uri.parse(path).authority == "com.android.externalstorage.documents") {
+    return if (uri.authority == "com.android.externalstorage.documents") {
         val volume = if (id.substringBefore(':') == "primary") "内部存储" else id.substringBefore(':')
         listOf(volume, id.substringAfter(':', "")).filter { it.isNotEmpty() }.joinToString(" / ")
     } else {
@@ -94,8 +98,24 @@ class ReceivedFolderActivity : BaseActivity() {
             return Folder(receivedFolderLabel(path), files)
         }
 
-        // The receive code creates the file directly in the tree's root document.
         val saved = Uri.parse(path)
+        PublicReceiveFolder.fromUri(saved)?.let { folder ->
+            val collection = folder.uri()
+            val columns = arrayOf(MediaColumns._ID, MediaColumns.DISPLAY_NAME)
+            val files = requireNotNull(contentResolver.query(collection, columns,
+                "${MediaColumns.RELATIVE_PATH} = ? AND ${MediaColumns.IS_PENDING} = 0",
+                arrayOf(folder.relativePath), null)).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(1) ?: continue
+                        add(Entry(name, ContentUris.withAppendedId(collection, cursor.getLong(0)).toString()))
+                    }
+                }
+            }
+            return Folder(folder.label, files)
+        }
+
+        // The receive code creates the file directly in the tree's root document.
         val rootId = requireNotNull(treeDocumentId(path))
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(saved, rootId)
         val parent = DocumentsContract.buildDocumentUriUsingTree(saved, rootId)
@@ -127,7 +147,7 @@ class ReceivedFolderActivity : BaseActivity() {
         list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, files.map { it.name })
         list.setOnItemClickListener { _, _, position, _ ->
             val entry = files[position]
-            openSavedItem(this, entry.path, entry.name)
+            showSavedFileActions(this, entry.path, entry.name)
         }
     }
 }
