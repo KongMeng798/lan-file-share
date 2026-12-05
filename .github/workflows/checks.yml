@@ -43,6 +43,20 @@ jobs:
           "CC_x86_64_pc_windows_gnullvm=$bin/clang.exe" >> $env:GITHUB_ENV
           "AR_x86_64_pc_windows_gnullvm=$bin/llvm-ar.exe" >> $env:GITHUB_ENV
           $bin >> $env:GITHUB_PATH
+      - name: Install Rustup with GNU LLVM host support
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:RUSTUP_HOME = Join-Path $env:RUNNER_TEMP 'lanfile-rustup'
+          $env:CARGO_HOME = Join-Path $env:RUNNER_TEMP 'lanfile-cargo'
+          $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+          Invoke-WebRequest 'https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db') {
+            throw 'Rustup installer checksum mismatch'
+          }
+          & $installer -y --no-modify-path --default-host x86_64-pc-windows-gnullvm --default-toolchain none
+          "RUSTUP_HOME=$env:RUSTUP_HOME" >> $env:GITHUB_ENV
+          "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
+          (Join-Path $env:CARGO_HOME 'bin') >> $env:GITHUB_PATH
       - name: Check, test and build Windows
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
