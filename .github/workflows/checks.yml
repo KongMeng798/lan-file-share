@@ -54,6 +54,8 @@ jobs:
             throw 'Rustup installer checksum mismatch'
           }
           & $installer -y --no-modify-path --default-host x86_64-pc-windows-gnullvm --default-toolchain none
+          $toolchain = python -c "import tomllib; t=tomllib.load(open('rust-toolchain.toml','rb'))['toolchain']; print(t['channel']); print(t['profile']); print(','.join(t['components']))"
+          & (Join-Path $env:CARGO_HOME 'bin/rustup.exe') toolchain install $toolchain[0] --profile $toolchain[1] --component $toolchain[2] --no-self-update
           "RUSTUP_HOME=$env:RUSTUP_HOME" >> $env:GITHUB_ENV
           "CARGO_HOME=$env:CARGO_HOME" >> $env:GITHUB_ENV
           (Join-Path $env:CARGO_HOME 'bin') >> $env:GITHUB_PATH
