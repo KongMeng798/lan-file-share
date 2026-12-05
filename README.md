@@ -62,14 +62,9 @@ Windows 安装包按当前用户安装，未做 Authenticode 签名。Android AP
 
 配置后可说：「把 `D:\资料\会议纪要.pdf` 发到我的手机，告诉我对方有没有保存。」AI 会先查已配对设备；Windows 应用弹窗显示接收方与文件完整路径，点「是」才会发送。任务按文件返回状态，只有 `saved` 表示对方已保存。MCP 不会替你配对、扫描本机目录或开放公网入口；文件内容由现有传输引擎加密直发，不经过 AI 服务。
 
-## 验收范围
+## 验收
 
-- Windows 实际原生窗口完成配对、文件选择和直发；关闭主窗口到托盘后，接收 2 GiB 文件，传输在 512 MiB 后模拟断线，续传后的 SHA-256 一致。Rust 集成测试进一步验证直发和按需下载由同一个任务自动续传，未连接成功的离线直发不会排队。
-- 从 MSI 提取的 Windows 安装文件为 4,846,592 字节（约 4.62 MiB，不含用户文件）；同一进程的托盘空闲工作集约 33.2 MiB，从启动到该次传输完成的峰值工作集约 33.5 MiB。
-- Android API 36 模拟器用实际 APK、Keystore 和系统授权目录验证熄屏接收；经本机端口转发模拟连接断开，2 GiB 文件从 512 MiB 续传，保存后 SHA-256 一致。模拟器未覆盖真实 Wi-Fi 和手机厂商的后台限制。
-- Windows 0.1.1 已在 AppData 重定向到其他卷的环境中从 0.1.0 覆盖安装，从开始菜单启动后成功初始化设备身份和接收服务。Rust 全量 39 项通过。Android 0.1.2 的 JVM 全量 70 项通过，包含两项跨端互通测试。Rust 格式检查、Clippy 与 Android lint 均执行完成，仍有静态检查警告。
-- Android 0.1.2 在 API 36 模拟器上从 0.1.0 覆盖安装，验证了原配对与目录授权保留。用 Windows 传输引擎双向直发，并通过 Android 界面完成组内下载，落盘文件的 SHA-256 一致。也验证了默认目录中同名文件分别保存、从系统选择器新授权的目录在应用重启后仍可接收，以及缺少自选目录授权时在接收数据前报错。连接使用本机 ADB 转发。
-- 0.2.0 在 Windows 11 笔记本与一台小米 HyperOS 3 手机之间通过真实 Wi-Fi 完成双向直发。手机将 Lan File Share 的省电策略设为「无限制」后，锁屏 90 秒仍能接收 2 MiB 文件，保存内容的 SHA-256 一致。物理设备上的 2 GiB 实际 Wi-Fi 断线续传和其他品牌的锁屏接收仍待验证。Windows 自动续传针对应用仍在运行的任务。
+[Checks](https://github.com/KongMeng798/lan-file-share/actions/workflows/checks.yml) 运行两端构建、静态检查、单测和跨端互通测试。真机锁屏、真实网络切换和资源占用按[产品验收场景](PRODUCT.md#验收)单独验证。
 
 ## 许可证与发布
 
@@ -85,7 +80,7 @@ Windows 安装包按当前用户安装，未做 Authenticode 签名。Android AP
 .\tools\DevShell.cmd # 打开使用项目内工具链和缓存的 PowerShell
 ```
 
-[DevShell.cmd](tools/DevShell.cmd) 将工具链、缓存和临时文件定位到 `.local/`。Windows 构建使用 [rust-toolchain.toml](rust-toolchain.toml) 锁定的 Rust 1.100.0（`x86_64-pc-windows-gnullvm`）、`rust-lld` 和 llvm-mingw。打包需要 `.local/extract/wix3141/` 下的 WiX 3.14.1。Android 工程使用 JDK 17、Gradle Wrapper 8.11.1、Android API 36 与 Build Tools 36.0.0。客户端运行无需 Python。
+[DevShell.cmd](tools/DevShell.cmd) 将工具链、缓存和临时文件定位到 `.local/`。环境版本见 [CI 配置](.github/workflows/checks.yml)、[Rust 工具链](rust-toolchain.toml) 和 [Gradle Wrapper](android/gradle/wrapper/gradle-wrapper.properties)。Windows 打包另需 `.local/extract/wix3141/` 下的 WiX 3.14.1。客户端运行无需 Python。
 
 新开发环境在审核并同意 [Android SDK 许可](https://developer.android.com/studio/terms) 后，可用项目环境中的 Android CLI 安装 SDK 组件。
 
@@ -110,7 +105,7 @@ cargo clippy --locked --manifest-path windows/Cargo.toml --all-targets # 检查�
 ```
 
 ```powershell
-cargo test --locked --manifest-path windows/Cargo.toml # 运行 Windows 全量测试
+cargo test --locked --manifest-path windows/Cargo.toml -- --test-threads=1 # 串行运行 Windows 全量测试，避免测试间争抢端口
 ```
 
 ```powershell

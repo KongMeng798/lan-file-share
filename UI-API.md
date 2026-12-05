@@ -23,7 +23,7 @@
 | `remove` | `{"peer":"设备id"}` | 移除另一成员，需通过设备组同步 |
 | `rename` | `{"name":"名称"}` | 修改本机显示名 |
 | `directory` | `{"path":"本机目录或Android tree URI"}` | Android 须能持久读写所选目录。Android 传入空 `path` 可切换到默认接收目录，快照中的 `directory` 随之为空。Android 10 及以上的默认保存结果为 MediaStore URI，较旧版本返回应用内路径。 |
-| `send` | `{"peer":"设备id","paths":["绝对路径或Android content URI"]}` | 多文件启动后由 `snapshot()` 显示各自状态；离线时立即反馈。Windows 同时返回 `transfer_ids`，按实际提交的文件顺序列出任务 ID；这不是保存回执。 |
+| `send` | `{"peer":"设备id","paths":["绝对路径或Android content URI"]}` | 多文件启动后由 `snapshot()` 显示各自状态；离线时立即反馈。Windows 返回 `transfer_ids`，Android 返回 `tasks`；均按提交顺序给出任务 ID，不是保存回执。 |
 | `share` | `{"paths":["绝对路径或Android持久授权 URI"]}` | 共享本机文件，无中转和文件复制 |
 | `unshare` | `{"id":"本机共享id"}` | 停止提供这份文件 |
 | `download` | `{"peer":"设备id","id":"共享id"}` | 启动下载 |
