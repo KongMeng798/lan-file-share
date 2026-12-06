@@ -101,7 +101,7 @@ class InviteAndPathTest {
         listOf(
             "", ".", "..", "/etc/passwd", "a/b", "a\\b", " lead", "trail ", "trail.",
             "line\nbreak", "nul\u0000", "del\u007f", "CON", "con.txt", "COM1", "lpt9.log",
-            "a".repeat(256),
+            "a".repeat(256), "bad\uD83D.txt", "bad\uDE00.txt",
         ).forEach {
             assertFalse(it, PathSafety.isValidFileName(it))
         }
@@ -126,6 +126,42 @@ class InviteAndPathTest {
             assertFalse("collision $candidate", existing.any { it.equals(candidate, true) })
             existing.add(candidate)
         }
+    }
+
+    @Test
+    fun collisionTruncatesOnlyWholeUnicodeCodePoints() {
+        val stem = "a".repeat(246)
+        val desired = "$stem😀z.txt"
+        assertTrue(PathSafety.isValidFileName(desired))
+        assertEquals("$stem (1).txt", PathSafety.uniqueName(desired, setOf(desired)))
+    }
+
+    @Test(timeout = 2_000)
+    fun collisionPreservesTheExtensionUntilItCannotFit() {
+        val extension = "." + "文".repeat(84) + "e"
+        val desired = "x$extension"
+        val one = PathSafety.uniqueName(desired, setOf(desired))
+        assertTrue(PathSafety.isValidFileName(one))
+        assertTrue(one.endsWith(extension))
+
+        val existing = ('0'..'9').mapTo(hashSetOf(desired)) { "$it$extension" }
+        ('a'..'z').mapTo(existing) { "$it$extension" }
+        val next = PathSafety.uniqueName(desired, existing)
+        assertTrue(PathSafety.isValidFileName(next))
+        assertTrue(next.endsWith(extension.dropLast(1)))
+        assertFalse(existing.any { it.equals(next, ignoreCase = true) })
+    }
+
+    @Test(timeout = 2_000)
+    fun longNamesRetainTheirNumberBeyondOneThousandCollisions() {
+        val stem = "a".repeat(251)
+        val desired = "$stem.txt"
+        val existing = (1..1_000).mapTo(hashSetOf(desired)) { index ->
+            val suffix = " ($index)"
+            stem.dropLast(suffix.length) + suffix + ".txt"
+        }
+        (1_001..1_200).mapTo(existing) { index -> stem.dropLast(5) + "-$index.txt" }
+        assertEquals(stem.dropLast(5) + "-1201.txt", PathSafety.uniqueName(desired, existing))
     }
 
     @Test(timeout = 2_000)

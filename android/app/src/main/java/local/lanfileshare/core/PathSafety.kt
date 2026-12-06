@@ -8,11 +8,12 @@ internal object PathSafety {
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     )
     private const val MAX_BYTES = 255
-    private const val MAX_TRIES = 1000
+    private const val PAREN_NUMBER_LIMIT = 1000
 
     fun isValidFileName(name: String): Boolean {
-        if (name.isEmpty() || name.length > 255) return false
-        if (name.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return false
+        if (name.isEmpty() || name.length > MAX_BYTES) return false
+        val utf8 = name.toByteArray(Charsets.UTF_8)
+        if (utf8.size > MAX_BYTES || utf8.toString(Charsets.UTF_8) != name) return false
         if (name == "." || name == "..") return false
         if (name.first() == ' ' || name.last() == ' ' || name.last() == '.') return false
         if (name.any { it == '/' || it == '\\' || it.code < 0x20 || it.code == 0x7f }) return false
@@ -31,27 +32,39 @@ internal object PathSafety {
         val base = if (hasExtension) desired.substring(0, dot) else desired
         val extension = if (hasExtension) desired.substring(dot) else ""
 
-        for (index in 1..MAX_TRIES) {
-            val suffix = " ($index)"
-            val candidate = fit(base, suffix, extension)
-            if (candidate.lowercase() !in used && isValidFileName(candidate)) return candidate
+        val extensionBytes = extension.toByteArray(Charsets.UTF_8).size
+
+        // Each index produces a different candidate. Only compact numbers that spell a
+        // reserved basename can be invalid, so allow one extra attempt per reserved name.
+        for (index in 1L..(used.size.toLong() + WINDOWS_RESERVED.size + 1)) {
+            val suffix = if (index <= PAREN_NUMBER_LIMIT) " ($index)" else "-$index"
+            val stem = prefixWithinBytes(base, MAX_BYTES - suffix.length - extensionBytes)
+            val candidate = if (stem.isNotEmpty()) {
+                stem + suffix + extension
+            } else {
+                val number = index.toString(36)
+                // Keep the full extension unless even the compact number cannot fit with it.
+                number + prefixWithinBytes(extension, MAX_BYTES - number.length).trimEnd(' ', '.')
+            }
+            if (isValidFileName(candidate) && candidate.lowercase() !in used) return candidate
         }
-        // Extremely unlikely; keep the result deterministic and bounded.
-        var index = MAX_TRIES + 1
-        while (true) {
-            val candidate = fit(base + "-" + index, "", extension)
-            if (candidate.lowercase() !in used && isValidFileName(candidate)) return candidate
-            index++
-        }
+        throw CoreException(ErrorCode.DIRECTORY_PUBLISH, "cannot allocate a unique file name")
     }
 
-    private fun fit(base: String, suffix: String, extension: String): String {
-        var trimmed = base
-        while (trimmed.isNotEmpty()) {
-            val candidate = trimmed + suffix + extension
-            if (candidate.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) return candidate
-            trimmed = trimmed.dropLast(1)
+    private fun prefixWithinBytes(text: String, limit: Int): String {
+        var end = 0
+        var bytes = 0
+        while (end < text.length) {
+            val codePoint = text.codePointAt(end)
+            bytes += when {
+                codePoint < 0x80 -> 1
+                codePoint < 0x800 -> 2
+                codePoint < 0x10000 -> 3
+                else -> 4
+            }
+            if (bytes > limit) break
+            end += Character.charCount(codePoint)
         }
-        return "file" + suffix + extension
+        return text.substring(0, end)
     }
 }
