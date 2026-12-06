@@ -105,6 +105,8 @@ pub struct Task {
     pub size: u64,
     pub error: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(skip)]
@@ -130,6 +132,7 @@ impl Task {
             "size": self.size,
             "error": self.error,
             "path": self.path,
+            "text": self.text,
             "createdAt": self.created_at,
             "canCleanPartial": self.state == TaskState::Failed
                 && self.done > 0 && self.temp.is_some(),
@@ -211,6 +214,7 @@ impl TaskTable {
             size,
             error: String::new(),
             path: String::new(),
+            text: None,
             created_at: now_ms(),
             file_id: None,
             sha256: String::new(),
@@ -219,6 +223,37 @@ impl TaskTable {
         }));
         self.tasks.push(task.clone());
         task
+    }
+
+    fn record_text(
+        &mut self,
+        data_dir: &Path,
+        peer: &str,
+        device: String,
+        direction: Direction,
+        text: &str,
+    ) -> Result<()> {
+        let previous = self.tasks.clone();
+        let size = text.len() as u64;
+        let record = self.add(
+            None,
+            "文本信息".into(),
+            peer.into(),
+            device,
+            direction,
+            size,
+        );
+        {
+            let mut record = record.lock().unwrap_or_else(|error| error.into_inner());
+            record.text = Some(text.into());
+            record.state = TaskState::Saved;
+            record.done = size;
+        }
+        if let Err(error) = self.save_history(data_dir) {
+            self.tasks = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Vec<Value> {
@@ -352,6 +387,76 @@ fn authorized(inner: &Inner, peer_id: &str) -> bool {
         .group
         .as_ref()
         .is_some_and(|group| group.is_member(inner.identity.id()) && group.is_member(peer_id))
+}
+
+pub const MAX_TEXT_BYTES: usize = 4096;
+
+pub fn is_transfer_text_valid(text: &str) -> bool {
+    let whitespace = |c| matches!(c, b' ' | b'\r' | b'\n' | b'\t');
+    text.len() <= MAX_TEXT_BYTES
+        && !text.bytes().all(whitespace)
+        && !text
+            .bytes()
+            .any(|c| (c < b' ' && !whitespace(c)) || c == 0x7f)
+}
+
+pub(super) fn send_text(inner: &Inner, peer_id: &str, text: &str) -> Result<Value> {
+    if !is_transfer_text_valid(text) {
+        bail!("请输入有效文本，且不超过 4 KB");
+    }
+    if !is_lower_hex_64(peer_id) || peer_id == inner.identity.id() {
+        bail!("设备 ID 无效");
+    }
+    let (routes, device) = match peer_target(inner, peer_id, None) {
+        Ok(target) => target,
+        Err(TargetError::Forbidden) => bail!("对方不是设备组成员"),
+        Err(_) => bail!("对方不在线，无法发送"),
+    };
+    let mut stream =
+        connect_routes(inner, peer_id, routes).map_err(|_| anyhow::anyhow!("无法连接对方设备"))?;
+    let unconfirmed = |_| anyhow::anyhow!("未收到对方确认，请先核对对方记录再重发");
+    write_frame(&mut stream, &json!({"op": "text", "text": text})).map_err(unconfirmed)?;
+    let response = read_frame(&mut stream).map_err(unconfirmed)?;
+    if response["ok"] != true {
+        match response["error"].as_str() {
+            Some("bad_request") => bail!("对方不支持接收文本，请更新对方应用"),
+            Some("forbidden") => bail!("对方拒绝接收，请检查配对状态"),
+            Some("io" | "no_space") => bail!("对方无法保存文本"),
+            Some("busy") => bail!("设备正忙，请稍后重试"),
+            _ => bail!("未收到对方确认，请先核对对方记录再重发"),
+        }
+    }
+    let history_saved = inner
+        .lock_tasks()
+        .record_text(&inner.data_dir, peer_id, device, Direction::Send, text)
+        .is_ok();
+    Ok(json!({"ok": true, "history_saved": history_saved}))
+}
+
+pub(super) fn handle_text(
+    inner: &Inner,
+    peer: &PeerCtx,
+    request: &Value,
+    stream: &mut ServerTlsStream,
+) -> WireResult<()> {
+    if !authorized(inner, &peer.id) {
+        return Err(WireError::Forbidden);
+    }
+    let text = request["text"]
+        .as_str()
+        .filter(|text| is_transfer_text_valid(text))
+        .ok_or(WireError::BadRequest)?;
+    let device = inner
+        .lock_state()
+        .peers
+        .get(&peer.id)
+        .map(|peer| peer.name.clone())
+        .unwrap_or_else(|| "设备".into());
+    inner
+        .lock_tasks()
+        .record_text(&inner.data_dir, &peer.id, device, Direction::Receive, text)
+        .map_err(|_| WireError::Io)?;
+    write_frame(stream, &json!({"ok": true}))
 }
 
 /// Starts one background worker for a multi-file direct send. Every file has

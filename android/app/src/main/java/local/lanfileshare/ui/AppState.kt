@@ -67,7 +67,8 @@ class AppState private constructor(private val appContext: Context) {
         args: JSONObject = JSONObject(),
         onDone: ((String?, JSONObject) -> Unit)? = null,
     ) {
-        engineIo.execute {
+        val executor = if (cmd == "send_text") workIo else engineIo
+        executor.execute {
             var error: String? = null
             var result = JSONObject()
             try {
@@ -78,25 +79,22 @@ class AppState private constructor(private val appContext: Context) {
             } catch (t: Throwable) {
                 error = readableError(t.message)
             }
-            // Commands such as "send" persist new tasks before returning. Take
-            // the snapshot on the same serial executor so the screen that the
-            // command navigates to cannot render one refresh behind an empty list.
-            val next = try {
-                engine.snapshot()
-            } catch (_: Throwable) {
-                null
-            }
             val finalError = error
             val finalResult = result
-            main.post {
-                if (next != null) {
-                    snapshot = next
-                    loaded = true
+            // Capture and post command snapshots in the same order as polling.
+            val publish = Runnable {
+                val next = runCatching { engine.snapshot() }.getOrNull()
+                main.post {
+                    if (next != null) {
+                        snapshot = next
+                        loaded = true
+                    }
+                    onDone?.invoke(finalError, finalResult)
+                    listeners.toList().forEach { it.onSnapshot(snapshot) }
+                    refreshSoon()
                 }
-                onDone?.invoke(finalError, finalResult)
-                listeners.toList().forEach { it.onSnapshot(snapshot) }
-                refreshSoon()
             }
+            if (executor == engineIo) publish.run() else engineIo.execute(publish)
         }
     }
 

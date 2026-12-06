@@ -90,6 +90,30 @@ internal class TransferManager(
         }
     }
 
+    fun recordText(peerId: String, peerName: String, direction: String, text: String) {
+        requireArg(TransferText.valid(text))
+        val size = text.toByteArray(Charsets.UTF_8).size.toLong()
+        val id = Crypto.randomHex(16, random)
+        taskStore.appendText(TransferTask(
+            id = id,
+            direction = direction,
+            peerId = peerId,
+            peerName = peerName,
+            fileId = id,
+            name = "文本信息",
+            size = size,
+            done = size,
+            state = TransferState.SAVED,
+            error = "",
+            path = "",
+            sha256 = "",
+            sourceUri = "",
+            sourceModified = 0,
+            updatedAt = clock(),
+            text = text,
+        ))
+    }
+
     fun enqueueSend(peerId: String, peerName: String, uri: String): TransferTask {
         val id = Crypto.randomHex(16, random)
         val fileId = Crypto.randomHex(16, random)

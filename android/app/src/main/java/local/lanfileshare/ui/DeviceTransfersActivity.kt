@@ -1,6 +1,9 @@
 package local.lanfileshare.ui
 
+import android.app.AlertDialog
 import android.content.Intent
+import android.text.InputType
+import android.widget.EditText
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -8,6 +11,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import local.lanfileshare.R
 import local.lanfileshare.core.Crypto
+import local.lanfileshare.core.TransferText
 import org.json.JSONObject
 
 /**
@@ -29,6 +33,7 @@ class DeviceTransfersActivity : BaseActivity(), AppState.Listener {
     private lateinit var nameView: TextView
     private lateinit var statusHost: LinearLayout
     private lateinit var sendButton: PillButton
+    private lateinit var textButton: PillButton
     private lateinit var deviceIcon: IconView
 
     private var peerId: String = ""
@@ -77,15 +82,20 @@ class DeviceTransfersActivity : BaseActivity(), AppState.Listener {
         identity.addView(identityText)
         header.addView(identity)
 
+        val sendActions = linear(vertical = false).apply { setPadding(0, dp(16), 0, 0) }
         sendButton = PillButton(this, "发送文件", PillButton.Style.PRIMARY).apply {
             isEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(52),
-            ).apply { topMargin = dp(16) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
             handleClick(this) { pickFiles() }
         }
-        header.addView(sendButton)
+        textButton = PillButton(this, "发送文本", PillButton.Style.SECONDARY).apply {
+            isEnabled = false
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginStart = dp(8) }
+            handleClick(this) { composeText() }
+        }
+        sendActions.addView(sendButton)
+        sendActions.addView(textButton)
+        header.addView(sendActions)
         root.addView(header)
 
         val page = scrollPage(this, bottomPaddingDp = 32)
@@ -135,7 +145,7 @@ class DeviceTransfersActivity : BaseActivity(), AppState.Listener {
         if (records.isEmpty()) {
             content.addView(emptyState(
                 "尚无与该设备的传输记录",
-                if (online) "点击上方按钮选择文件发送" else "设备上线后可发送文件",
+                if (online) "发送文件或文本后，记录会显示在这里" else "设备上线后可发起传输",
             ))
         } else {
             content.addView(sectionLabel("传输记录"))
@@ -164,6 +174,58 @@ class DeviceTransfersActivity : BaseActivity(), AppState.Listener {
             color(if (online) R.color.online else R.color.ink_disabled),
         ))
         sendButton.isEnabled = online
+        textButton.isEnabled = online
+    }
+
+    private fun composeText() {
+        val field = EditText(this).apply {
+            hint = "输入或粘贴文本"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            gravity = Gravity.TOP or Gravity.START
+            minLines = 4
+            maxLines = 8
+        }
+        val wrap = linear().apply {
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(field, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("发送文本给 $peerName")
+            .setView(wrap)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("发送", null)
+            .create()
+        dialog.setOnShowListener {
+            field.requestFocus()
+            val send = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            send.setOnClickListener {
+                val content = field.text.toString()
+                if (!TransferText.valid(content)) {
+                    field.error = readableError("text_invalid")
+                    return@setOnClickListener
+                }
+                val cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+                send.isEnabled = false
+                cancel.isEnabled = false
+                field.isEnabled = false
+                dialog.setCancelable(false)
+                state.command("send_text", JSONObject().put("peer", peerId).put("text", content)) { error, result ->
+                    if (!dialog.isShowing) return@command
+                    if (error != null) {
+                        toast(error)
+                        field.isEnabled = true
+                        send.isEnabled = true
+                        cancel.isEnabled = true
+                        dialog.setCancelable(true)
+                    } else {
+                        dialog.dismiss()
+                        toast(if (result.flag("history_saved")) "文本已送达" else "文本已送达，但未能保存本机记录")
+                        scroll.post { scroll.scrollTo(0, 0) }
+                    }
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun pickFiles() {

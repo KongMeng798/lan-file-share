@@ -82,6 +82,7 @@ pub struct Transfer {
     pub size: u64,
     pub error: String,
     pub path: String,
+    pub text: Option<String>,
     pub started_at: Option<String>,
     pub can_clean_partial: bool,
 }
@@ -280,6 +281,7 @@ impl Snapshot {
                     size: get_u64(t, "size"),
                     error: get_str(t, "error"),
                     path: get_str(t, "path"),
+                    text: t.get("text").and_then(Value::as_str).map(str::to_owned),
                     started_at: local_transfer_time(get_u64(t, "createdAt")),
                     can_clean_partial: get_bool(t, "canCleanPartial"),
                 });

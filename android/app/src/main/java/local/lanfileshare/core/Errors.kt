@@ -13,6 +13,11 @@ internal object ErrorCode {
     const val BUSY = "busy"
 
     /** Local UI states, never sent as a protocol error. */
+    const val TEXT_INVALID = "text_invalid"
+    const val TEXT_UNSUPPORTED = "text_unsupported"
+    const val TEXT_UNCONFIRMED = "text_unconfirmed"
+    const val TEXT_CONNECT_FAILED = "text_connect_failed"
+    const val TEXT_SAVE_FAILED = "text_save_failed"
     const val PEER_ADDRESS = "peer_address"
     const val OFFLINE = "offline"
     const val CANCELLED = "cancelled"

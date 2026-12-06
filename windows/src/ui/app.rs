@@ -121,6 +121,8 @@ pub struct App {
     pub rename_busy: bool,
     pub update_checking: bool,
     pub update_tag: Option<String>,
+    text_draft: Option<(String, String)>,
+    text_sending: bool,
     pub remove_peer: Option<Peer>,
     pub private_peer: Option<Peer>,
     private_busy: bool,
@@ -199,6 +201,8 @@ impl App {
             rename_busy: false,
             update_checking: false,
             update_tag: None,
+            text_draft: None,
+            text_sending: false,
             remove_peer: None,
             private_peer: None,
             private_busy: false,
@@ -636,6 +640,28 @@ impl App {
                         }
                     }
                     Err(error) => self.toast_now(&error, ToastKind::Error),
+                }
+            }
+            CommandTag::SendText => {
+                self.text_sending = false;
+                match outcome.result {
+                    Ok(value) => {
+                        if self
+                            .text_draft
+                            .as_ref()
+                            .is_some_and(|(id, _)| self.view == View::Direct(id.clone()))
+                        {
+                            self.scroll_transfers = 0.0;
+                        }
+                        self.text_draft = None;
+                        let message = if value["history_saved"] == true {
+                            "文本已送达"
+                        } else {
+                            "文本已送达，但未能保存本机记录"
+                        };
+                        self.toast_now(message, ToastKind::Success);
+                    }
+                    Err(error) => self.toast_now(&friendly_error(&error), ToastKind::Error),
                 }
             }
             CommandTag::Send {
@@ -1202,9 +1228,27 @@ impl App {
                     }
                 }
             }
+            Hit::SendText => self.compose_text(),
             Hit::ShareFiles => self.pick_and_share(),
             Hit::Download(peer, id) => self.start_download(&peer, &id),
             Hit::OpenTransfer(id) => {
+                if let Some(text) = self
+                    .snap
+                    .transfers
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.text.clone())
+                {
+                    match super::dialogs::text_dialog(self.hwnd, "文本信息", &text, true) {
+                        Ok(Some(text)) => match super::dialogs::copy_text(self.hwnd, &text) {
+                            Ok(()) => self.toast_now("已复制文本", ToastKind::Success),
+                            Err(error) => self.toast_now(&error, ToastKind::Error),
+                        },
+                        Ok(None) => {}
+                        Err(error) => self.toast_now(&error, ToastKind::Error),
+                    }
+                    return;
+                }
                 if let Some(directory) = self
                     .snap
                     .transfers
@@ -1556,6 +1600,45 @@ impl App {
         match super::dialogs::pick_files(self.hwnd) {
             Ok(paths) if !paths.is_empty() => self.begin_send(peer_id, paths),
             Ok(_) => {}
+            Err(error) => self.toast_now(&error, ToastKind::Error),
+        }
+    }
+
+    fn compose_text(&mut self) {
+        let View::Direct(id) = self.view.clone() else {
+            return;
+        };
+        let Some(peer) = self.snap.peer(&id).filter(|peer| peer.online) else {
+            return;
+        };
+        if self.text_sending {
+            self.toast_now("正在等待上条文本的送达结果", ToastKind::Info);
+            return;
+        }
+        let draft = self
+            .text_draft
+            .as_ref()
+            .filter(|(peer, _)| peer == &id)
+            .map(|(_, text)| text.as_str())
+            .unwrap_or("");
+        match super::dialogs::text_dialog(
+            self.hwnd,
+            &format!("发送文本给 {}", peer.name),
+            draft,
+            false,
+        ) {
+            Ok(Some(text)) => {
+                self.text_draft = Some((id.clone(), text.clone()));
+                self.text_sending = self.fire(
+                    CommandTag::SendText,
+                    "send_text",
+                    json!({"peer": id, "text": text}),
+                );
+                if self.text_sending {
+                    self.toast_now("正在发送文本…", ToastKind::Info);
+                }
+            }
+            Ok(None) => {}
             Err(error) => self.toast_now(&error, ToastKind::Error),
         }
     }
@@ -1931,7 +2014,7 @@ impl App {
         if self.exiting {
             return;
         }
-        let active = self.snap.active_transfers();
+        let active = self.snap.active_transfers() + usize::from(self.text_sending);
         if active > 0 && !super::dialogs::confirm_exit(self.hwnd, active) {
             return;
         }

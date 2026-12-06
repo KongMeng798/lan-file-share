@@ -142,6 +142,80 @@ class WindowsInteropTest {
     }
 
     @Test(timeout = 90_000)
+    fun pairedPeersSendAndPersistTextInBothDirections() = withWindowsEngine { root, windows ->
+        val identity = SoftwareIdentity.create()
+        val state = File(root, "android-state")
+        val storage = TestStorage(File(root, "jvm-storage").apply { check(mkdir()) })
+        val environment = CoreEnvironment(state, identity, storage, tcpPort = 0,
+            discoveryPort = windows.discoveryPort)
+        val android = Engine(environment)
+        android.start()
+        val fromWindows = "中文 🪟\n\t第二行\nhttps://example.com/"
+        val fromAndroid = "🙂".repeat(1024)
+        try {
+            requireOk(android.command("create", JSONObject()))
+            val code = requireOk(android.command("invite", JSONObject())).getString("code")
+            windows.command("join", JSONObject().put("code", code))
+            val invite = Invite.parse(windows.command("invite").getString("qr"))
+            fun request(body: Any, client: PeerClient = PeerClient(identity)): JSONObject =
+                client.request(invite.host, invite.port, invite.id,
+                    JSONObject().put("op", "text").put("text", body))
+
+            assertEquals(ErrorCode.FORBIDDEN, request("陌生设备", PeerClient(SoftwareIdentity.create())).getString("error"))
+            for (invalid in listOf(42, " \t\r\n", "文本\u0000", "$fromAndroid!")) {
+                assertEquals(ErrorCode.BAD_REQUEST, request(invalid).getString("error"))
+            }
+            assertTrue(entries(windows.command("snapshot"), "transfers").isEmpty())
+
+            // Occupy the destination with a directory so the atomic history write must fail.
+            val history = File(state, "transfers.json").apply { check(mkdir()) }
+            try {
+                val rejected = windows.request("send_text", JSONObject().put("peer", identity.id).put("text", "保存失败"))
+                assertFalse(rejected.getBoolean("ok"))
+                assertEquals("对方无法保存文本", rejected.getString("error"))
+                assertTrue(entries(android.snapshot(), "transfers").isEmpty())
+                assertTrue(entries(windows.command("snapshot"), "transfers").isEmpty())
+            } finally {
+                check(history.delete())
+            }
+            assertTrue(windows.command("send_text", JSONObject().put("peer", identity.id)
+                .put("text", fromWindows)).getBoolean("history_saved"))
+            val beacon = JSONObject().put("lanfile", 1).put("id", invite.id).put("port", invite.port)
+                .toString().toByteArray(Charsets.UTF_8)
+            DatagramSocket().use { socket ->
+                socket.send(java.net.DatagramPacket(beacon, beacon.size,
+                    InetAddress.getByName("127.0.0.1"), windows.discoveryPort))
+            }
+            await("Android authenticated the Windows discovery address") {
+                entries(android.snapshot(), "peers").firstOrNull { it.getBoolean("online") }
+            }
+            val outbound = JSONObject().put("peer", invite.id)
+            assertEquals(ErrorCode.TEXT_INVALID, android.command("send_text", outbound.put("text", "$fromAndroid!"))
+                .getString("error"))
+            assertTrue(requireOk(android.command("send_text", outbound.put("text", fromAndroid)))
+                .getBoolean("history_saved"))
+            assertTextHistory(windows.command("snapshot"), identity.id, fromWindows, fromAndroid)
+            assertTextHistory(android.snapshot(), invite.id, fromAndroid, fromWindows)
+        } finally {
+            android.stop()
+        }
+        assertTextHistory(Engine(environment).snapshot(),
+            entries(android.snapshot(), "peers").single().getString("id"), fromAndroid, fromWindows)
+    }
+
+    private fun assertTextHistory(snapshot: JSONObject, peer: String, sent: String, received: String) {
+        val records = entries(snapshot, "transfers")
+        assertEquals(2, records.size)
+        assertEquals(mapOf("send" to sent, "receive" to received), records.associate {
+            assertEquals(peer, it.getString("peer"))
+            assertEquals("saved", it.getString("state"))
+            assertEquals("", it.getString("path"))
+            assertEquals(it.getString("text").toByteArray(Charsets.UTF_8).size, it.getInt("size"))
+            it.getString("direction") to it.getString("text")
+        })
+    }
+
+    @Test(timeout = 90_000)
     fun androidWithAnEmptyOldGroupJoinsWindowsAfterConfirmation() = withWindowsEngine { root, windows ->
         windows.command("create")
         val inbox = File(root, "switch-inbox").apply { check(mkdir()) }
@@ -236,12 +310,14 @@ class WindowsInteropTest {
             assertTrue(read().getBoolean("ready"))
         }
 
-        fun command(name: String, args: JSONObject = JSONObject()): JSONObject {
+        fun command(name: String, args: JSONObject = JSONObject()): JSONObject =
+            request(name, args).let { if (name == "snapshot") it else requireOk(it) }
+
+        fun request(name: String, args: JSONObject): JSONObject {
             requests.write(JSONObject().put("command", name).put("args", args).toString())
             requests.newLine()
             requests.flush()
-            val result = read()
-            return if (name == "snapshot") result else requireOk(result)
+            return read()
         }
 
         private fun read(): JSONObject =
