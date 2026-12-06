@@ -7,6 +7,7 @@ mod edits;
 mod engine;
 mod gdiplus;
 mod icons;
+mod instance;
 mod layout;
 mod model;
 mod paint;
@@ -92,6 +93,9 @@ pub fn tray_text(snapshot: &Snapshot) -> String {
 }
 
 pub fn run() -> Result<(), String> {
+    if let Some(result) = update::helper_mode() {
+        return result.map_err(|error| format!("更新失败：{error}"));
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -131,7 +135,23 @@ fn run_window(gdi_token: usize) -> Result<(), String> {
     if instance.is_null() {
         return Err("无法取得程序模块句柄".into());
     }
-    let class_name = wide(CLASS_NAME);
+    let data = data_dir();
+    // Windows GUI tests use a private data directory and must not activate the installed app.
+    let class = if std::env::var("LANFILE_TESTING")
+        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        data.hash(&mut hasher);
+        format!("{CLASS_NAME}.Test.{:x}", hasher.finish())
+    } else {
+        CLASS_NAME.into()
+    };
+    let class_name = wide(&class);
+    let startup = self::instance::StartupGate::enter(&class)?;
+    if startup.reopen(&class_name)? {
+        return Ok(());
+    }
     let window_name = wide("Lan File Share");
     let cursor = unsafe { LoadCursorW(null_mut(), IDC_ARROW) };
     let class = WNDCLASSW {
@@ -175,7 +195,7 @@ fn run_window(gdi_token: usize) -> Result<(), String> {
     width = width.min((screen_w as f32 * 0.94) as i32).max(640);
     height = height.min((screen_h as f32 * 0.92) as i32).max(480);
 
-    let app_ptr = Box::into_raw(App::new(data_dir()));
+    let app_ptr = Box::into_raw(App::new(data));
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_APPWINDOW,
@@ -201,6 +221,7 @@ fn run_window(gdi_token: usize) -> Result<(), String> {
         ShowWindow(hwnd, SW_SHOWNORMAL);
         UpdateWindow(hwnd);
     }
+    drop(startup);
 
     let mut message: MSG = unsafe { std::mem::zeroed() };
     let mut failed = false;

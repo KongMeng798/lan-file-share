@@ -125,7 +125,7 @@ object EngineLifecycle {
         main.postDelayed(stopRunnable, 5000L)
     }
 
-    private fun hasActiveTransfers(snapshot: org.json.JSONObject?): Boolean {
+    internal fun hasActiveTransfers(snapshot: org.json.JSONObject?): Boolean {
         val array = snapshot?.optJSONArray("transfers") ?: return false
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue

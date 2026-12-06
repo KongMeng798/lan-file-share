@@ -33,8 +33,8 @@ use super::layout::{Hit, Layout};
 use super::model::{Peer, Snapshot, Transfer, file_key, friendly_error};
 use super::theme::{CONTENT_PAD, Fonts, INK, Point, Rect, SURFACE, TRANSFER_BAR_H, scale_f};
 use super::tray::{self, Tray, TrayAction};
-use super::win32;
 use super::{WM_APP_SNAPSHOT, WM_APP_STARTUP, tray_text};
+use super::{update, win32};
 
 pub const TIMER_ID: usize = 1;
 
@@ -91,6 +91,20 @@ pub struct Toast {
     pub until: Instant,
 }
 
+pub enum UpdateState {
+    Idle,
+    Checking,
+    Available(update::Release),
+    Downloading(update::Release),
+    Ready(update::Release),
+}
+
+impl UpdateState {
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading(_))
+    }
+}
+
 pub struct App {
     pub hwnd: HWND,
     pub dpi: u32,
@@ -119,8 +133,7 @@ pub struct App {
     pub name_text: String,
     pub name_dirty: bool,
     pub rename_busy: bool,
-    pub update_checking: bool,
-    pub update_tag: Option<String>,
+    pub update: UpdateState,
     text_draft: Option<(String, String)>,
     text_sending: bool,
     pub remove_peer: Option<Peer>,
@@ -199,8 +212,7 @@ impl App {
             name_text: String::new(),
             name_dirty: false,
             rename_busy: false,
-            update_checking: false,
-            update_tag: None,
+            update: UpdateState::Idle,
             text_draft: None,
             text_sending: false,
             remove_peer: None,
@@ -629,17 +641,34 @@ impl App {
                 ),
             },
             CommandTag::CheckUpdate => {
-                self.update_checking = false;
-                match outcome.result {
-                    Ok(value) => {
-                        self.update_tag = value.as_str().map(str::to_owned);
-                        if let Some(tag) = &self.update_tag {
-                            self.toast_now(&format!("发现新版 {tag}"), ToastKind::Success);
-                        } else {
-                            self.toast_now("当前已是最新版本", ToastKind::Success);
+                self.update = UpdateState::Idle;
+                match outcome.result.and_then(|value| {
+                    serde_json::from_value::<Option<update::Release>>(value)
+                        .map_err(|_| "无法读取更新信息".into())
+                }) {
+                    Ok(Some(release)) => {
+                        self.toast_now(&format!("发现新版 {}", release.tag), ToastKind::Success);
+                        self.update = UpdateState::Available(release);
+                    }
+                    Ok(None) => self.toast_now("当前已是最新版本", ToastKind::Success),
+                    Err(error) => self.toast_now(&error, ToastKind::Error),
+                }
+            }
+            CommandTag::DownloadUpdate => {
+                if let UpdateState::Downloading(release) = &self.update {
+                    match outcome.result {
+                        Ok(_) => {
+                            self.update = UpdateState::Ready(release.clone());
+                            self.install_update();
+                            if self.exiting {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            self.update = UpdateState::Available(release.clone());
+                            self.toast_now(&format!("下载更新失败：{error}"), ToastKind::Error);
                         }
                     }
-                    Err(error) => self.toast_now(&error, ToastKind::Error),
                 }
             }
             CommandTag::SendText => {
@@ -1719,32 +1748,50 @@ impl App {
     }
 
     fn check_update(&mut self) {
-        if let Some(tag) = &self.update_tag {
-            if super::dialogs::open_path(self.hwnd, &super::update::download_url(tag)) {
-                self.toast_now(
-                    "下载完成后，请从托盘退出旧版，再打开安装包",
-                    ToastKind::Info,
-                );
-            } else {
-                self.toast_now("无法打开浏览器下载更新", ToastKind::Error);
+        let (tag, job): (_, Box<dyn FnOnce() -> anyhow::Result<Value> + Send>) = match &self.update
+        {
+            UpdateState::Idle => {
+                self.update = UpdateState::Checking;
+                (
+                    CommandTag::CheckUpdate,
+                    Box::new(|| Ok(serde_json::to_value(update::latest()?)?)),
+                )
             }
-            return;
-        }
-        if self.update_checking {
-            return;
-        }
-        self.update_checking = true;
+            UpdateState::Available(release) => {
+                let release = release.clone();
+                let data = self.data_dir.clone();
+                self.update = UpdateState::Downloading(release.clone());
+                (
+                    CommandTag::DownloadUpdate,
+                    Box::new(move || {
+                        update::download(&data, &release)?;
+                        Ok(Value::Null)
+                    }),
+                )
+            }
+            UpdateState::Ready(_) => return self.install_update(),
+            _ => return,
+        };
         self.invalidate();
-        engine::run_background(
-            self.hwnd,
-            self.command_queue.clone(),
-            CommandTag::CheckUpdate,
-            || {
-                super::update::latest()
-                    .map(|tag| json!(tag))
-                    .map_err(|error| anyhow::anyhow!(error.to_string()))
-            },
-        );
+        engine::run_background(self.hwnd, self.command_queue.clone(), tag, job);
+    }
+
+    fn install_update(&mut self) {
+        let UpdateState::Ready(release) = &self.update else {
+            return;
+        };
+        let active = self
+            .engine
+            .as_ref()
+            .is_some_and(|engine| Snapshot::parse(&engine.snapshot()).active_transfers() > 0);
+        if active || self.text_sending {
+            self.toast_now("已下载更新，传输结束后请选择安装更新", ToastKind::Info);
+            return;
+        }
+        match update::start_install(&self.data_dir, release) {
+            Ok(()) => self.exit_now(),
+            Err(error) => self.toast_now(&format!("无法安装更新：{error}"), ToastKind::Error),
+        }
     }
 
     fn fire(&mut self, tag: CommandTag, command: &'static str, args: Value) -> bool {

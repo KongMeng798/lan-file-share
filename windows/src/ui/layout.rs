@@ -659,7 +659,7 @@ impl Layout {
             }
             PageLayout::Transfers(page) => out.extend(page.visible_actions()),
             PageLayout::Settings(page) => {
-                if !app.update_checking {
+                if !app.update.busy() {
                     out.push(Hit::CheckUpdate);
                 }
                 out.push(Hit::NameEdit);

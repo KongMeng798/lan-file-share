@@ -3,8 +3,12 @@ package local.lanfileshare.ui
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 
 class UpdateCheckerTest {
 
@@ -14,6 +18,8 @@ class UpdateCheckerTest {
         browserUrl: String = "https://example.invalid/LanFileShare-Android.apk",
         prerelease: Boolean = false,
         draft: Boolean = false,
+        size: Long = 3,
+        digest: String? = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     ): String {
         val array = JSONArray()
         assets.forEach { (name, state) ->
@@ -21,7 +27,9 @@ class UpdateCheckerTest {
                 JSONObject()
                     .put("name", name)
                     .put("state", state)
-                    .put("browser_download_url", browserUrl),
+                    .put("browser_download_url", browserUrl)
+                    .put("size", size)
+                    .put("digest", digest),
             )
         }
         return JSONObject()
@@ -131,6 +139,32 @@ class UpdateCheckerTest {
     fun draftAndPrereleaseReleasesAreRejected() {
         failed(UpdateChecker.evaluate(release(prerelease = true), "0.2.0"))
         failed(UpdateChecker.evaluate(release(draft = true), "0.2.0"))
+    }
+
+    @Test
+    fun downloadRequiresExpectedSizeAndDigest() {
+        failed(UpdateChecker.evaluate(release(digest = null), "0.2.0"))
+        failed(UpdateChecker.evaluate(release(digest = "sha256:abc"), "0.2.0"))
+        failed(UpdateChecker.evaluate(release(size = 0), "0.2.0"))
+        failed(UpdateChecker.evaluate(release(size = Long.MAX_VALUE), "0.2.0"))
+
+        val update = available(UpdateChecker.evaluate(release(), "0.2.0"))
+        val output = ByteArrayOutputStream()
+        UpdateChecker.verifyAndCopy("abc".byteInputStream(), output, update)
+        assertEquals("abc", output.toString("UTF-8"))
+        for (input in listOf("ab", "abcd", "abd")) {
+            assertThrows(IOException::class.java) {
+                UpdateChecker.verifyAndCopy(input.byteInputStream(), ByteArrayOutputStream(), update)
+            }
+        }
+    }
+
+    @Test
+    fun downloadRedirectMustStayOnTheGithubAssetHost() {
+        assertTrue(UpdateChecker.isAssetRedirect("https://release-assets.githubusercontent.com/path"))
+        assertFalse(UpdateChecker.isAssetRedirect("http://release-assets.githubusercontent.com/path"))
+        assertFalse(UpdateChecker.isAssetRedirect("https://release-assets.githubusercontent.com@evil.invalid/path"))
+        assertFalse(UpdateChecker.isAssetRedirect("https://release-assets.githubusercontent.com.evil.invalid/path"))
     }
 
     @Test
