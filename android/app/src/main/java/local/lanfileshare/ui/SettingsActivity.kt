@@ -4,9 +4,11 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -17,7 +19,9 @@ import android.widget.Switch
 import android.widget.TextView
 import local.lanfileshare.R
 import local.lanfileshare.core.PublicReceiveFolder
+import local.lanfileshare.service.EngineLifecycle
 import local.lanfileshare.service.ReceiveService
+import local.lanfileshare.service.SavedFileProvider
 import org.json.JSONObject
 
 class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.Listener {
@@ -39,7 +43,6 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
     private lateinit var updateButton: PillButton
     private lateinit var updateStatus: TextView
     private lateinit var currentVersion: String
-    private var availableUpdate: UpdateChecker.Result.Available? = null
     private lateinit var deviceList: LinearLayout
     private var snapshotCache: JSONObject = JSONObject()
     private var renderKey: String = ""
@@ -206,9 +209,11 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
         super.onStop()
     }
 
-    override fun onUpdateCheck(result: UpdateChecker.Result) {
+    override fun onUpdateStateChanged() {
         if (isFinishing || isDestroyed) return
-        renderUpdateResult(result)
+        renderUpdateSession()
+        val ready = UpdateCheckSession.state as? UpdateCheckSession.State.Ready ?: return
+        if (hasWindowFocus()) openInstaller(ready)
     }
 
     override fun onSnapshot(snapshot: JSONObject) {
@@ -449,91 +454,74 @@ class SettingsActivity : BaseActivity(), AppState.Listener, UpdateCheckSession.L
     }
 
     private fun renderUpdateSession() {
-        if (UpdateCheckSession.running) {
-            renderChecking()
-        } else {
-            renderUpdateResult(UpdateCheckSession.lastResult)
-        }
-    }
-
-    private fun renderChecking() {
-        availableUpdate = null
-        updateButton.isEnabled = false
-        updateButton.style = PillButton.Style.SECONDARY
-        updateButton.text = "检查中…"
-        updateStatus.text = getString(R.string.settings_update_checking)
-        updateStatus.setTextColor(color(R.color.waiting))
-    }
-
-    private fun renderUpdateResult(result: UpdateChecker.Result?) {
-        when (result) {
-            is UpdateChecker.Result.Available -> {
-                availableUpdate = result
-                updateButton.isEnabled = true
-                updateButton.style = PillButton.Style.PRIMARY
-                updateButton.text = "下载更新"
-                updateStatus.text = getString(
-                    R.string.settings_update_available,
-                    result.latest.toString(),
-                    result.current.toString(),
+        when (val update = UpdateCheckSession.state) {
+            UpdateCheckSession.State.Idle -> updateUi("检查更新", getString(R.string.settings_update_idle), R.color.ink_disabled)
+            UpdateCheckSession.State.Checking -> updateUi("检查中…", getString(R.string.settings_update_checking), R.color.waiting, enabled = false)
+            UpdateCheckSession.State.Downloading -> updateUi("下载中…", "正在下载并校验安装包…", R.color.waiting, enabled = false)
+            is UpdateCheckSession.State.DownloadFailed -> updateUi("重试下载", "下载失败：${update.message}", R.color.error)
+            is UpdateCheckSession.State.Ready -> updateUi("安装更新", "${update.update.tag} 已下载，安装需经系统确认。", R.color.online, primary = true)
+            is UpdateCheckSession.State.Checked -> when (val result = update.result) {
+                is UpdateChecker.Result.Available -> updateUi(
+                    "更新", getString(R.string.settings_update_available, result.latest.toString(), result.current.toString()),
+                    R.color.online, primary = true,
                 )
-                updateStatus.setTextColor(color(R.color.online))
-            }
-            is UpdateChecker.Result.UpToDate -> {
-                availableUpdate = null
-                updateButton.isEnabled = true
-                updateButton.style = PillButton.Style.SECONDARY
-                updateButton.text = "检查更新"
-                updateStatus.text = getString(R.string.settings_update_current, result.current.toString())
-                updateStatus.setTextColor(color(R.color.online))
-            }
-            is UpdateChecker.Result.Failed -> {
-                availableUpdate = null
-                updateButton.isEnabled = true
-                updateButton.style = PillButton.Style.SECONDARY
-                updateButton.text = "重试"
-                updateStatus.text = getString(R.string.settings_update_failed, result.message)
-                updateStatus.setTextColor(color(R.color.error))
-            }
-            null -> {
-                availableUpdate = null
-                updateButton.isEnabled = true
-                updateButton.style = PillButton.Style.SECONDARY
-                updateButton.text = "检查更新"
-                updateStatus.text = getString(R.string.settings_update_idle)
-                updateStatus.setTextColor(color(R.color.ink_disabled))
+                is UpdateChecker.Result.UpToDate -> updateUi(
+                    "检查更新", getString(R.string.settings_update_current, result.current.toString()), R.color.online,
+                )
+                is UpdateChecker.Result.Failed -> updateUi(
+                    "重试", getString(R.string.settings_update_failed, result.message), R.color.error,
+                )
             }
         }
+    }
+
+    private fun updateUi(label: String, status: String, tint: Int, enabled: Boolean = true, primary: Boolean = false) {
+        updateButton.isEnabled = enabled
+        updateButton.style = if (primary) PillButton.Style.PRIMARY else PillButton.Style.SECONDARY
+        updateButton.text = label
+        updateStatus.text = status
+        updateStatus.setTextColor(color(tint))
     }
 
     private fun onUpdateAction() {
-        if (UpdateCheckSession.running) return
-        val update = availableUpdate
-        if (update != null) {
-            openDownload(update)
-            return
+        when (val update = UpdateCheckSession.state) {
+            UpdateCheckSession.State.Checking, UpdateCheckSession.State.Downloading -> Unit
+            is UpdateCheckSession.State.Ready -> openInstaller(update)
+            is UpdateCheckSession.State.DownloadFailed -> UpdateCheckSession.download(this, update.update)
+            is UpdateCheckSession.State.Checked -> {
+                val release = update.result as? UpdateChecker.Result.Available
+                if (release == null) UpdateCheckSession.check(currentVersion) else UpdateCheckSession.download(this, release)
+            }
+            UpdateCheckSession.State.Idle -> UpdateCheckSession.check(currentVersion)
         }
-        UpdateCheckSession.start(currentVersion)
-        renderChecking()
     }
 
-    private fun openDownload(update: UpdateChecker.Result.Available) {
-        val expectedPath = "/${UpdateChecker.REPOSITORY}/releases/download/" +
-            "${update.tag}/${UpdateChecker.APK_ASSET_NAME}"
-        val uri = Uri.parse(update.downloadUrl)
-        if (uri.scheme != "https" || uri.host != "github.com" || uri.path != expectedPath) {
-            toast("更新下载地址无效")
+    private fun openInstaller(ready: UpdateCheckSession.State.Ready) {
+        if (EngineLifecycle.hasActiveTransfers(state.snapshot)) {
+            toast("请在传输结束后安装更新")
             return
         }
-        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
+        if (!ready.apk.isFile) {
+            UpdateCheckSession.download(this, ready.update)
+            return
         }
         try {
-            startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            toast("没有可打开浏览器的应用")
+            if (!packageManager.canRequestPackageInstalls()) {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null)))
+                return
+            }
+            val uri = SavedFileProvider.uriFor(this, ready.apk) ?: throw ActivityNotFoundException()
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            @Suppress("DEPRECATION")
+            val installer = packageManager.queryIntentActivities(
+                intent, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY,
+            ).firstOrNull()?.activityInfo ?: throw ActivityNotFoundException()
+            startActivity(intent.setClassName(installer.packageName, installer.name))
         } catch (_: Exception) {
-            toast("无法打开下载页面")
+            toast("无法打开系统安装器，请检查安装权限后重试")
         }
     }
 

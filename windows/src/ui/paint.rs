@@ -914,20 +914,21 @@ fn paint_settings(app: &App, p: &Painter, page: &SettingsLayout) {
     let subtitle = format!("版本 {}", env!("CARGO_PKG_VERSION"));
     paint_header(app, p, &page.header, Icon::Gear, "设置", &subtitle);
     if let Some(action) = page.header.action {
-        let label = if app.update_checking {
-            "检查中…"
-        } else if app.update_tag.is_some() {
-            "下载更新"
-        } else {
-            "检查更新"
+        use super::app::UpdateState;
+        let (label, primary) = match &app.update {
+            UpdateState::Idle => ("检查更新", false),
+            UpdateState::Checking => ("检查中…", false),
+            UpdateState::Available(_) => ("更新", true),
+            UpdateState::Downloading(_) => ("下载中…", false),
+            UpdateState::Ready(_) => ("安装更新", true),
         };
         draw_button(
             app,
             p,
             action,
             label,
-            app.update_tag.is_some(),
-            !app.update_checking,
+            primary,
+            !app.update.busy(),
             app.hover == Some(super::layout::Hit::CheckUpdate),
             app.pressed == Some(super::layout::Hit::CheckUpdate),
         );

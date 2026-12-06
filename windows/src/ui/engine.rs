@@ -27,6 +27,7 @@ pub enum CommandTag {
     Directory,
     PrivateIp,
     CheckUpdate,
+    DownloadUpdate,
     SendText,
     Send {
         count: usize,

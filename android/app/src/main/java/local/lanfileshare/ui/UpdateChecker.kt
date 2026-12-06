@@ -2,19 +2,21 @@ package local.lanfileshare.ui
 
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
 /**
  * Reads the latest public GitHub release and decides whether a newer stable build exists.
  *
- * Only the fixed GitHub API URL is contacted, and only when the user asks. Redirects are
- * never followed, the response body is bounded, and the download URL is rebuilt from the
- * fixed repository and a strictly validated tag instead of trusting the API-provided URL.
+ * Only runs on user request. Both requests are bounded, and the installer URL is built
+ * from the fixed repository and tag rather than trusting the URL in the release JSON.
  */
 object UpdateChecker {
 
@@ -24,6 +26,9 @@ object UpdateChecker {
 
     private const val DOWNLOAD_BASE = "https://github.com/$REPOSITORY/releases/download"
     private const val MAX_RESPONSE_BYTES = 256 * 1024
+    private const val MAX_INSTALLER_BYTES = 64L * 1024 * 1024
+    private const val ASSET_HOST_PREFIX = "https://release-assets.githubusercontent.com/"
+    private val digestPattern = Regex("sha256:([a-fA-F0-9]{64})")
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 10_000
     private const val USER_AGENT = "LanFileShare-Android"
@@ -48,8 +53,11 @@ object UpdateChecker {
             val current: Version,
             val latest: Version,
             val tag: String,
-            val downloadUrl: String,
-        ) : Result
+            val size: Long,
+            val digest: String,
+        ) : Result {
+            val downloadUrl: String get() = "$DOWNLOAD_BASE/$tag/$APK_ASSET_NAME"
+        }
 
         data class Failed(val message: String) : Result
     }
@@ -134,7 +142,7 @@ object UpdateChecker {
         } catch (_: Exception) {
             return Result.Failed("发布信息格式错误")
         }
-        if (release.optBoolean("draft", false) || release.optBoolean("prerelease", false)) {
+        if (release.opt("draft") != false || release.opt("prerelease") != false) {
             return Result.Failed("最新发布不是正式版本")
         }
         val tag = release.optString("tag_name")
@@ -149,9 +157,16 @@ object UpdateChecker {
             val asset = assets.optJSONObject(index) ?: continue
             if (asset.optString("name") != APK_ASSET_NAME) continue
             sawNamedAsset = true
-            if (asset.optString("state") == "uploaded") {
-                return Result.Available(current, latest, tag, downloadUrl(tag))
+            if (asset.optString("state") != "uploaded") continue
+            val size = when (val raw = asset.opt("size")) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                else -> 0L
             }
+            if (size !in 1..MAX_INSTALLER_BYTES) return Result.Failed("安装包大小无效")
+            val digest = digestPattern.matchEntire(asset.optString("digest"))?.groupValues?.get(1)
+                ?: return Result.Failed("发行版缺少有效的 SHA-256 校验值")
+            return Result.Available(current, latest, tag, size, digest.lowercase())
         }
         return Result.Failed(
             if (sawNamedAsset) {
@@ -162,7 +177,56 @@ object UpdateChecker {
         )
     }
 
-    private fun downloadUrl(tag: String): String = "$DOWNLOAD_BASE/$tag/$APK_ASSET_NAME"
+    /** Write only to a private temporary file; expose it to the installer after validation. */
+    fun download(update: Result.Available, destination: File) {
+        var url = update.downloadUrl
+        repeat(2) { hop ->
+            val connection = URL(url).openConnection() as HttpsURLConnection
+            try {
+                connection.connectTimeout = CONNECT_TIMEOUT_MS
+                connection.readTimeout = READ_TIMEOUT_MS
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                connection.setRequestProperty("User-Agent", USER_AGENT)
+                val status = connection.responseCode
+                if (status == HttpURLConnection.HTTP_OK) {
+                    connection.inputStream.use { input ->
+                        destination.outputStream().use { output -> verifyAndCopy(input, output, update) }
+                    }
+                    return
+                }
+                if (hop == 0 && status in listOf(301, 302, 303, 307, 308)) {
+                    url = connection.getHeaderField("Location")?.takeIf(::isAssetRedirect)
+                        ?: throw IOException("安装包下载被重定向到非预期地址")
+                } else {
+                    throw IOException("GitHub 下载失败（HTTP $status）")
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+    }
+
+    internal fun isAssetRedirect(url: String): Boolean =
+        url.startsWith(ASSET_HOST_PREFIX) && url.none { it == '\r' || it == '\n' || it == '\u0000' || it == '#' }
+
+    internal fun verifyAndCopy(input: InputStream, output: OutputStream, update: Result.Available) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(8 * 1024)
+        var remaining = update.size
+        while (remaining > 0) {
+            val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (count < 0) throw IOException("安装包大小不符，未安装")
+            digest.update(buffer, 0, count)
+            output.write(buffer, 0, count)
+            remaining -= count
+        }
+        if (input.read() != -1) throw IOException("安装包大小不符，未安装")
+        if (local.lanfileshare.core.Crypto.hex(digest.digest()) != update.digest) {
+            throw IOException("安装包校验失败，未安装")
+        }
+    }
 
     internal fun parseReleaseTag(value: String): Version? =
         RELEASE_TAG.matchEntire(value)?.let { parseMatch(it) }
