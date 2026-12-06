@@ -15,7 +15,10 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+    DialogBoxIndirectParamW, EndDialog, GWLP_USERDATA, GetDlgItem, GetWindowLongPtrW,
+    MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW, SW_SHOWNORMAL, SetWindowLongPtrW,
+    WM_CLOSE, WM_COMMAND, WM_INITDIALOG, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 use windows_sys::core::GUID;
 
@@ -253,6 +256,165 @@ pub fn copy_text(hwnd: HWND, text: &str) -> Result<(), String> {
         CloseClipboard();
     }
     Ok(())
+}
+
+const TEXT_EDIT: u16 = 101;
+const TEXT_OK: u16 = 1;
+const TEXT_CANCEL: u16 = 2;
+
+/// Native multiline editor/viewer so selection, keyboard navigation and IME use OS controls.
+pub fn text_dialog(
+    hwnd: HWND,
+    title: &str,
+    initial: &str,
+    read_only: bool,
+) -> Result<Option<String>, String> {
+    const DS_SETFONT: u32 = 0x40;
+    const DS_MODALFRAME: u32 = 0x80;
+    const DS_CENTER: u32 = 0x800;
+    const ES_MULTILINE: u32 = 4;
+    const ES_AUTOVSCROLL: u32 = 0x40;
+    const ES_WANTRETURN: u32 = 0x1000;
+    const ES_READONLY: u32 = 0x800;
+    const BS_DEFPUSHBUTTON: u32 = 1;
+    let style = WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT | DS_CENTER;
+    let mut words = vec![
+        style as u16,
+        (style >> 16) as u16,
+        0,
+        0,
+        3,
+        0,
+        0,
+        290,
+        150,
+        0,
+        0,
+    ];
+    words.extend(wide(title));
+    words.push(9);
+    words.extend(wide("Segoe UI"));
+    let mut control = |style: u32, rect: [u16; 4], id: u16, class: u16, label: &str| {
+        if words.len() % 2 != 0 {
+            words.push(0);
+        }
+        let style = style | WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+        words.extend([style as u16, (style >> 16) as u16, 0, 0]);
+        words.extend(rect);
+        words.extend([id, 0xffff, class]);
+        words.extend(wide(label));
+        words.push(0); // No creation data.
+    };
+    control(
+        WS_BORDER
+            | WS_VSCROLL
+            | ES_MULTILINE
+            | ES_AUTOVSCROLL
+            | ES_WANTRETURN
+            | if read_only { ES_READONLY } else { 0 },
+        [9, 9, 272, 108],
+        TEXT_EDIT,
+        0x81,
+        "",
+    );
+    control(
+        BS_DEFPUSHBUTTON,
+        [164, 125, 55, 16],
+        TEXT_OK,
+        0x80,
+        if read_only { "复制文本" } else { "发送" },
+    );
+    control(
+        0,
+        [226, 125, 55, 16],
+        TEXT_CANCEL,
+        0x80,
+        if read_only { "关闭" } else { "取消" },
+    );
+    if words.len() % 2 != 0 {
+        words.push(0);
+    }
+    // DLGTEMPLATE and each DLGITEMTEMPLATE start at DWORD-aligned addresses.
+    let template: Vec<u32> = words
+        .chunks_exact(2)
+        .map(|p| p[0] as u32 | ((p[1] as u32) << 16))
+        .collect();
+    let mut context = TextDialog {
+        content: initial.to_owned(),
+        read_only,
+    };
+    let result = unsafe {
+        DialogBoxIndirectParamW(
+            null_mut(),
+            template.as_ptr().cast(),
+            hwnd,
+            Some(text_dialog_proc),
+            &mut context as *mut TextDialog as isize,
+        )
+    };
+    match result {
+        -1 => Err("无法打开文本窗口".into()),
+        1 => Ok(Some(context.content)),
+        _ => Ok(None),
+    }
+}
+
+struct TextDialog {
+    content: String,
+    read_only: bool,
+}
+
+unsafe extern "system" fn text_dialog_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    // DialogBoxIndirectParamW owns the message loop and synchronously borrows
+    // the context until the dialog closes.
+    unsafe {
+        match msg {
+            WM_INITDIALOG => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, lparam);
+                let context = &*(lparam as *const TextDialog);
+                let display = context
+                    .content
+                    .replace("\r\n", "\n")
+                    .replace(['\r', '\n'], "\r\n");
+                super::win32::set_text(GetDlgItem(hwnd, TEXT_EDIT.into()), &display);
+                1
+            }
+            WM_COMMAND if wparam as u16 == TEXT_OK => {
+                let context = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TextDialog;
+                if !(*context).read_only {
+                    let text = super::win32::get_text(GetDlgItem(hwnd, TEXT_EDIT.into()))
+                        .replace("\r\n", "\n");
+                    if !lan_file_share::is_transfer_text_valid(&text) {
+                        let message = wide("请输入有效文本，且不超过 4 KB");
+                        MessageBoxW(
+                            hwnd,
+                            message.as_ptr(),
+                            wide("发送文本").as_ptr(),
+                            MB_ICONWARNING,
+                        );
+                        return 1;
+                    }
+                    (*context).content = text;
+                }
+                EndDialog(hwnd, 1);
+                1
+            }
+            WM_CLOSE => {
+                EndDialog(hwnd, 0);
+                1
+            }
+            WM_COMMAND if wparam as u16 == TEXT_CANCEL => {
+                EndDialog(hwnd, 0);
+                1
+            }
+            _ => 0,
+        }
+    }
 }
 
 pub fn open_path(hwnd: HWND, path: &str) -> bool {

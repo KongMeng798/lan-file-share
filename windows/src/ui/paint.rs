@@ -550,11 +550,11 @@ fn paint_direct(app: &App, p: &Painter, page: &DirectLayout) {
         Rect::new(
             page.drop.x + 58.0,
             page.drop.y,
-            page.select.x - page.drop.x - 70.0,
+            (page.send_text.x - page.drop.x - 70.0).max(0.0),
             page.drop.h,
         ),
         if page.offline {
-            "设备上线后可发送文件"
+            "设备上线后可发起传输"
         } else {
             "拖放文件到这里"
         },
@@ -570,6 +570,16 @@ fn paint_direct(app: &App, p: &Painter, page: &DirectLayout) {
         !page.offline,
         app.hover == Some(super::layout::Hit::SelectFiles),
         app.pressed == Some(super::layout::Hit::SelectFiles),
+    );
+    draw_button(
+        app,
+        p,
+        page.send_text,
+        "发送文本",
+        false,
+        !page.offline,
+        app.hover == Some(super::layout::Hit::SendText),
+        app.pressed == Some(super::layout::Hit::SendText),
     );
     paint_transfer_list(app, p, &page.transfers, "与此设备的记录");
 }
@@ -731,7 +741,7 @@ fn paint_transfers(app: &App, p: &Painter, page: &TransfersLayout) {
         format!("共 {} 条记录 · 暂无进行中的传输", app.snap.transfers.len())
     };
     paint_header(app, p, &page.header, Icon::Transfer, "传输", &subtitle);
-    paint_transfer_list(app, p, page, "文件");
+    paint_transfer_list(app, p, page, "内容");
 }
 
 fn paint_transfer_list(app: &App, p: &Painter, page: &TransfersLayout, label: &str) {
@@ -782,7 +792,7 @@ fn paint_transfer_list(app: &App, p: &Painter, page: &TransfersLayout, label: &s
             empty,
             Icon::Transfer,
             "暂无传输",
-            "发送或收到文件后，记录会显示在这里",
+            "收发文件或文本后，记录会显示在这里",
         );
     }
 }
@@ -806,14 +816,23 @@ fn paint_transfer_row(app: &App, p: &Painter, page: &TransfersLayout, row: &Tran
     );
     p.stroke_round_rect(row.rect, 12.0, 1.0, CARD_BORDER);
     icons::file_icon(p, FileKind::from_name(&transfer.name), row.icon);
-    p.text(fonts.file, row.name, &transfer.name, INK, TEXT_ELLIPSIS);
+    let label = transfer
+        .text
+        .as_deref()
+        .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+        .unwrap_or(&transfer.name);
+    p.text(fonts.file, row.name, label, INK, TEXT_ELLIPSIS);
     p.text(
         fonts.small,
         row.meta,
         &format!(
             "{} · {}",
             transfer.direction_label(),
-            transfer.progress_text()
+            if transfer.text.is_some() {
+                "文本信息".into()
+            } else {
+                transfer.progress_text()
+            }
         ),
         INK_MUTED,
         TEXT_ELLIPSIS,
@@ -877,6 +896,7 @@ fn paint_transfer_row(app: &App, p: &Painter, page: &TransfersLayout, row: &Tran
         let label = match row.kind {
             TransferSlotKind::Active => "取消",
             TransferSlotKind::Waiting => "取消",
+            TransferSlotKind::Saved if transfer.text.is_some() => "查看文本",
             TransferSlotKind::Saved => "打开文件夹",
             TransferSlotKind::Failed => "清理断点",
             TransferSlotKind::Cancelled => "",

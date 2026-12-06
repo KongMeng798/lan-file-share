@@ -219,6 +219,14 @@ internal class ProtocolServer(
                     handlePush(session, request)
                 }
             }
+            "text" -> {
+                requireArg(authorized(session.peerId), ErrorCode.FORBIDDEN)
+                val peerName = peerCache.entry(session.peerId)?.name.orEmpty().ifEmpty {
+                    groupStore.displayName(session.peerId)
+                }
+                transfers.recordText(session.peerId, peerName, Direction.RECEIVE, strictString(request, "text"))
+                session.reply(okResult())
+            }
             "get" -> {
                 val group = groupStore.groupForPeer(session.peerId)
                     ?: throw CoreException(ErrorCode.FORBIDDEN)

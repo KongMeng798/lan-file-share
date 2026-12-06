@@ -220,6 +220,7 @@ fn serve_connection(inner: &Inner, tcp: TcpStream) {
         "pair" | "pair_pin" => handle_pair(inner, &peer, &request, address, &mut stream),
         "sync" => handle_sync(inner, &peer, &request, address, &mut stream),
         "push" => super::transfer::handle_push(inner, &peer, &request, &mut stream),
+        "text" => super::transfer::handle_text(inner, &peer, &request, &mut stream),
         "get" => super::transfer::handle_get(inner, &peer, &request, address, &mut stream),
         _ => Err(WireError::BadRequest),
     };

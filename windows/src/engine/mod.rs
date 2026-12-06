@@ -32,6 +32,7 @@ use identity::{Identity, TlsContext};
 pub use pin::is_pin;
 use proto::{Invitation, PeerCtx, WireError};
 use state::{FileEntry, PeerInfo};
+pub use transfer::{MAX_TEXT_BYTES, is_transfer_text_valid};
 use transfer::{Receipt, TaskTable};
 
 #[derive(Clone)]
@@ -355,6 +356,11 @@ impl Engine {
             "rename" => self.rename(&arg_str(&args, "name")?),
             "directory" => self.change_directory(&arg_str(&args, "path")?),
             "send" => self.send(&args),
+            "send_text" => transfer::send_text(
+                &self.inner,
+                arg_str(&args, "peer")?,
+                arg_str(&args, "text")?,
+            ),
             "share" => self.share(&args),
             "unshare" => self.unshare(&arg_str(&args, "id")?),
             "download" => self.download(&args),

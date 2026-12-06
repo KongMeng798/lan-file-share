@@ -266,6 +266,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                     .put("size", task.size)
                     .put("error", task.error)
                     .put("path", task.path)
+                    .put("text", task.text)
                     .put("updatedAt", task.updatedAt)
                     .put("createdAt", task.createdAt))
             }
@@ -302,6 +303,7 @@ class Engine internal constructor(private val env: CoreEnvironment) {
                 "rename" -> commandRename(args)
                 "directory" -> commandDirectory(args)
                 "send" -> commandSend(args)
+                "send_text" -> commandSendText(args)
                 "share" -> commandShare(args)
                 "unshare" -> commandUnshare(args)
                 "download" -> commandDownload(args)
@@ -490,25 +492,58 @@ class Engine internal constructor(private val env: CoreEnvironment) {
 
     private fun commandSend(args: JSONObject): JSONObject {
         val peer = stringArg(args, "peer")
-        requireArg(Crypto.isDeviceId(peer), ErrorCode.BAD_REQUEST)
-        val group = groupStore.group() ?: throw CoreException(ErrorCode.FORBIDDEN)
-        requireArg(env.identity.id in group.members(), ErrorCode.FORBIDDEN, "removed from group")
-        requireArg(peer != env.identity.id && groupStore.isMember(peer), ErrorCode.FORBIDDEN)
-        val entry = peerCache.entry(peer) ?: throw CoreException(ErrorCode.OFFLINE)
-        if (entry.routes(env.clock()).isEmpty() || !peerCache.online(peer, env.clock())) {
-            throw CoreException(ErrorCode.OFFLINE)
-        }
+        val (_, peerName) = sendingTarget(peer)
         val paths = stringArray(args, "paths")
         requireArg(paths.isNotEmpty(), ErrorCode.BAD_REQUEST)
-        val peerName = entry.name.takeIf { it.isNotEmpty() }
-            ?: groupStore.displayName(peer).takeIf { it.isNotEmpty() }
-            ?: "设备 ${peer.take(8)}"
         val taskIds = JSONArray()
         for (uri in paths) {
             val task = transfers.enqueueSend(peer, peerName, uri)
             taskIds.put(task.id)
         }
         return JSONObject().put("ok", true).put("tasks", taskIds)
+    }
+
+    private fun sendingTarget(peer: String): Pair<List<PeerEndpoint>, String> {
+        requireArg(Crypto.isDeviceId(peer), ErrorCode.BAD_REQUEST)
+        requireArg(peer != env.identity.id && groupStore.groupForPeer(peer) != null, ErrorCode.FORBIDDEN)
+        val entry = peerCache.entry(peer) ?: throw CoreException(ErrorCode.OFFLINE)
+        val now = env.clock()
+        val routes = entry.routes(now)
+        requireArg(routes.isNotEmpty() && peerCache.online(peer, now), ErrorCode.OFFLINE)
+        val name = entry.name.ifEmpty { groupStore.displayName(peer) }.ifEmpty { "设备 ${peer.take(8)}" }
+        return routes to name
+    }
+
+    private fun commandSendText(args: JSONObject): JSONObject {
+        val peer = stringArg(args, "peer")
+        val text = stringArg(args, "text")
+        requireArg(TransferText.valid(text), ErrorCode.TEXT_INVALID)
+        val (routes, name) = sendingTarget(peer)
+        val socket = try {
+            client.open(routes, peer)
+        } catch (e: Exception) {
+            throw CoreException(ErrorCode.TEXT_CONNECT_FAILED, cause = e)
+        }
+        val response = try {
+            val wire = Wire(socket.inputStream, socket.outputStream)
+            wire.writeJson(JSONObject().put("op", "text").put("text", text))
+            wire.readJson()
+        } catch (e: Exception) {
+            throw CoreException(ErrorCode.TEXT_UNCONFIRMED, cause = e)
+        } finally {
+            runCatching { socket.close() }
+        }
+        if (response.opt("ok") != true) {
+            val error = response.optString("error")
+            throw CoreException(when (error) {
+                ErrorCode.BAD_REQUEST -> ErrorCode.TEXT_UNSUPPORTED
+                ErrorCode.NO_SPACE, ErrorCode.IO -> ErrorCode.TEXT_SAVE_FAILED
+                ErrorCode.FORBIDDEN, ErrorCode.BUSY -> error
+                else -> ErrorCode.TEXT_UNCONFIRMED
+            })
+        }
+        val saved = runCatching { transfers.recordText(peer, name, Direction.SEND, text) }.isSuccess
+        return okResult().put("history_saved", saved)
     }
 
     private fun commandDownload(args: JSONObject): JSONObject {

@@ -652,6 +652,19 @@ internal class TransferStore(private val file: File) {
 
     fun save() = synchronized(lock) { saveLocked() }
 
+    fun appendText(task: TransferTask) = synchronized(lock) {
+        val previous = LinkedHashMap(tasks)
+        tasks[task.id] = task
+        trimLocked()
+        try {
+            saveLocked()
+        } catch (error: Exception) {
+            tasks.clear()
+            tasks.putAll(previous)
+            throw error
+        }
+    }
+
     fun remove(id: String) {
         synchronized(lock) {
             if (tasks.remove(id) != null) saveLocked()

@@ -7,7 +7,7 @@ mod engine;
 #[cfg(windows)]
 pub mod local_mcp;
 
-pub use engine::{Engine, is_pin};
+pub use engine::{Engine, MAX_TEXT_BYTES, is_pin, is_transfer_text_valid};
 
 #[cfg(test)]
 extern crate self as lan_file_share;

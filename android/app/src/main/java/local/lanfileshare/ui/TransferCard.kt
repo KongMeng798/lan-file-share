@@ -1,6 +1,9 @@
 package local.lanfileshare.ui
 
+import android.app.AlertDialog
 import android.content.Intent
+import android.widget.ScrollView
+import android.widget.TextView
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
@@ -24,6 +27,7 @@ internal fun transferCardView(
     val done = item.number("done")
     val size = item.number("size")
     val error = item.text("error")
+    val body = (item.opt("text") as? String)?.takeIf { state == "saved" }
     val active = state in setOf("sending", "receiving", "downloading", "waiting", "preparing")
 
     val card = activity.linear().apply {
@@ -135,6 +139,17 @@ internal fun transferCardView(
         })
         numbers.addView(activity.text("${percentOf(done, size)}%", 13f, activity.color(R.color.ink_muted)))
         card.addView(numbers)
+    } else if (body != null) {
+        card.addView(activity.text(body, 14f, activity.color(R.color.ink)).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, activity.dp(8), 0, 0)
+        })
+        val actions = activity.linear(vertical = false).apply {
+            setPadding(0, activity.dp(8), 0, 0)
+            addView(savedAction(activity, "查看文本") { showTransferText(activity, body) })
+        }
+        card.addView(actions)
     } else if (state == "saved") {
         val path = item.text("path")
         val localFile = direction in setOf("receive", "download") && path.isNotBlank()
@@ -190,6 +205,21 @@ internal fun recordTimeLabel(item: JSONObject): String {
 
 internal fun formatLocalTimestamp(value: Long): String =
     SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(value))
+
+private fun showTransferText(activity: BaseActivity, body: String) {
+    val content = TextView(activity).apply {
+        text = body
+        textSize = 16f
+        setTextIsSelectable(true)
+        setPadding(activity.dp(24), activity.dp(12), activity.dp(24), activity.dp(12))
+    }
+    AlertDialog.Builder(activity)
+        .setTitle("文本信息")
+        .setView(ScrollView(activity).apply { addView(content) })
+        .setNegativeButton("关闭", null)
+        .setPositiveButton("复制文本") { _, _ -> activity.pickupClipboard("文本信息", body) }
+        .show()
+}
 
 private fun savedAction(
     activity: BaseActivity,

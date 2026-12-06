@@ -27,6 +27,7 @@ pub enum CommandTag {
     Directory,
     PrivateIp,
     CheckUpdate,
+    SendText,
     Send {
         count: usize,
         peer_id: String,

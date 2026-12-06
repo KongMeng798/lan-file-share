@@ -13,6 +13,7 @@ pub enum Hit {
     Settings,
     TransferBar,
     SelectFiles,
+    SendText,
     ShareFiles,
     DropZone,
     Download(String, String),
@@ -135,6 +136,7 @@ pub struct SettingsPeerSlot {
 pub struct DirectLayout {
     pub drop: Rect,
     pub select: Rect,
+    pub send_text: Rect,
     pub offline: bool,
     pub transfers: TransfersLayout,
 }
@@ -431,6 +433,8 @@ impl Layout {
             PageLayout::Direct(page) => {
                 if page.select.contains(p) && !page.offline {
                     Some(Hit::SelectFiles)
+                } else if page.send_text.contains(p) && !page.offline {
+                    Some(Hit::SendText)
                 } else if page.drop.contains(p) && !page.offline {
                     Some(Hit::DropZone)
                 } else {
@@ -533,6 +537,7 @@ impl Layout {
                 .and_then(|m| m.remove.as_ref())
                 .map(|r| r.cancel),
             Hit::SelectFiles => self.direct().map(|d| d.select),
+            Hit::SendText => self.direct().map(|d| d.send_text),
             Hit::ShareFiles => self.shared().and_then(|s| s.header.action),
             Hit::DropZone => match &self.page {
                 PageLayout::Direct(d) => Some(d.drop),
@@ -637,6 +642,7 @@ impl Layout {
             PageLayout::Direct(page) => {
                 if !page.offline {
                     out.push(Hit::SelectFiles);
+                    out.push(Hit::SendText);
                 }
                 out.extend(page.transfers.visible_actions());
             }
@@ -972,6 +978,12 @@ impl App {
         PageLayout::Direct(DirectLayout {
             drop,
             select: Rect::new(drop.right() - 16.0 - 128.0, drop.y + 14.0, 128.0, 40.0),
+            send_text: Rect::new(
+                drop.right() - 16.0 - 128.0 - 8.0 - 104.0,
+                drop.y + 14.0,
+                104.0,
+                40.0,
+            ),
             offline: self.snap.peer(peer_id).is_none_or(|peer| !peer.online),
             transfers: self.transfers_layout(content, Some(peer_id)),
         })
@@ -1367,7 +1379,7 @@ fn transfer_slot(transfer: &Transfer, rect: Rect) -> TransferSlot {
         TransferSlotKind::Active | TransferSlotKind::Waiting => {
             Some(Rect::new(action_x, rect.y + 24.0, action_w, 36.0))
         }
-        TransferSlotKind::Saved if transfer.saved_folder().is_some() => {
+        TransferSlotKind::Saved if transfer.text.is_some() || transfer.saved_folder().is_some() => {
             Some(Rect::new(action_x, rect.y + 24.0, action_w, 36.0))
         }
         TransferSlotKind::Failed if transfer.can_clean_partial => {
